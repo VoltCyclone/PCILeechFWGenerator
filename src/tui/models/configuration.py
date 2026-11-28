@@ -136,6 +136,10 @@ class BuildConfiguration(BaseModel):
             "model instead of read-only zeros (not donor behavior)"
         ),
     )
+    strict_bar_fidelity: bool = Field(
+        default=False,
+        description="Reject served memory BARs smaller than 4 KiB",
+    )
     ft601_legacy_phy: bool = Field(
         default=False,
         description=(

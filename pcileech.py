@@ -600,7 +600,7 @@ Examples:
 
   # Flash firmware
   sudo python3 pcileech.py flash firmware.bin
-  
+
   # Generate donor template
   sudo python3 pcileech.py donor-template --save-to my_device.json
 
@@ -706,6 +706,11 @@ Environment Variables:
         "--enable-variance",
         action="store_true",
         help="Legacy override (unsupported; omit this option)",
+    )
+    build_parser.add_argument(
+        "--strict-bar-fidelity",
+        action="store_true",
+        help="Reject served memory BARs smaller than 4 KiB instead of rounding up",
     )
     build_parser.add_argument(
         "--writable-bar-fallback",
@@ -1483,6 +1488,8 @@ def _run_in_container(args, runtime: str, datastore: Path, output_dir: Path, log
         cmd.append("--enable-error-injection")
     if getattr(args, "writable_bar_fallback", False):
         cmd.append("--writable-bar-fallback")
+    if getattr(args, "strict_bar_fidelity", False):
+        cmd.append("--strict-bar-fidelity")
     if getattr(args, "ft601_legacy_phy", False):
         cmd.append("--ft601-legacy-phy")
     if getattr(args, "no_mmio_learning", False):
@@ -1593,6 +1600,7 @@ def run_local_templating(args):
             vivado_timeout=getattr(args, "vivado_timeout", 3600),
             enable_error_injection=getattr(args, "enable_error_injection", False),
             writable_bar_fallback=getattr(args, "writable_bar_fallback", False),
+            strict_bar_fidelity=getattr(args, "strict_bar_fidelity", False),
             ft601_legacy_phy=getattr(args, "ft601_legacy_phy", False),
             no_mmio_learning=getattr(args, "no_mmio_learning", False),
             force_recapture=getattr(args, "force_recapture", False),

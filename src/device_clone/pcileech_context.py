@@ -58,7 +58,11 @@ from pcileechfwgenerator.device_clone.overlay_utils import (
     compute_sparse_hash_table_size,
     normalize_overlay_entry_count,
 )
-from pcileechfwgenerator.device_clone.served_bar import select_served_bars
+from pcileechfwgenerator.device_clone.served_bar import (
+    apply_served_bar_roundups,
+    select_served_bars,
+    served_memory_bar_size,
+)
 from pcileechfwgenerator.device_clone.vfio_access import (
     VFIOAccess,
     get_default_vfio_access,
@@ -252,6 +256,7 @@ _EVIDENCE_ONLY_BAR_KEYS = frozenset(
         "bar_model_report",
         "served_bar_fidelity",
         "served_bar_fidelities",
+        "served_bar_aperture_roundup",
         "bar_fallback",
     }
 )
@@ -269,6 +274,7 @@ class BarConfiguration:
     is_memory: bool
     is_io: bool
     is_64bit: bool = field(default=False)
+    donor_size: Optional[int] = None
     _size_encoding: Optional[int] = field(default=None, init=False, repr=False)
 
     def __post_init__(self):
@@ -785,8 +791,9 @@ class PCILeechContextBuilder:
             )
             log_error_safe(
                 self.logger,
-                error_message,
+                "{message}",
                 prefix="PCIL",
+                message=error_message,
             )
             raise ContextError(msg, root_cause=root_cause)
 
@@ -1649,6 +1656,41 @@ class PCILeechContextBuilder:
         bars = config_space_data["bars"]
         bar_configs = self._analyze_bars(bars)
         primary_bar = self._select_primary_bar(bar_configs)
+        from pcileechfwgenerator.device_clone.msix_subsystem import (
+            msix_capability_from_capture,
+        )
+
+        capability = msix_capability_from_capture(
+            {"config_space_data": config_space_data, "msix_data": msix_data}, {}
+        )
+        strict = getattr(getattr(self, "config", None), "strict_bar_fidelity", False)
+        served = select_served_bars(
+            primary_bar,
+            bar_configs,
+            capability.table_bir if capability else None,
+            capability.pba_bir if capability else None,
+            memory_size=lambda index, size: served_memory_bar_size(
+                index, size, strict=strict
+            ),
+        )
+        sizes = {bar.index: bar.size for bar in served}
+        roundups = {
+            bar.index: (bar.size, sizes[bar.index])
+            for bar in bar_configs
+            if bar.index in sizes and bar.size != sizes[bar.index]
+        }
+
+        # Compile register evidence before expanding any of the donor apertures.
+        bar_models = self._capture_or_load_bar_models(
+            device_bdf=config_space_data.get("device_bdf", self.device_bdf),
+            bar_configs=bar_configs,
+            enable_mmio_learning=enable_mmio_learning,
+            force_recapture=force_recapture,
+        )
+        for bar in bar_configs:
+            if bar.index in roundups:
+                bar.donor_size, bar.size = roundups[bar.index]
+                bar._size_encoding = None
         log_info_safe(
             self.logger,
             safe_format(
@@ -1659,33 +1701,8 @@ class PCILeechContextBuilder:
             prefix="BAR",
         )
         config = self._build_bar_config_dict(primary_bar, bar_configs)
-        device_bdf = config_space_data.get("device_bdf", self.device_bdf)
-
-        # Artifact consumption is mandatory even when legacy learning flags are
-        # false (including offline builds). Invalid evidence must fail explicitly.
-        bar_models = self._capture_or_load_bar_models(
-            device_bdf=device_bdf,
-            bar_configs=bar_configs,
-            enable_mmio_learning=enable_mmio_learning,
-            force_recapture=force_recapture,
-        )
-
-        from pcileechfwgenerator.device_clone.msix_subsystem import (
-            msix_capability_from_capture,
-        )
-
-        capability = msix_capability_from_capture(
-            {"config_space_data": config_space_data, "msix_data": msix_data}, {}
-        )
-        config["served_bars"] = [
-            bar.model_dump()
-            for bar in select_served_bars(
-                primary_bar,
-                bar_configs,
-                capability.table_bir if capability else None,
-                capability.pba_bir if capability else None,
-            )
-        ]
+        config["served_bars"] = [bar.model_dump() for bar in served]
+        apply_served_bar_roundups(config, bar_models, roundups, self.logger)
 
         # No dense BAR content is generated: nothing consumed it, and it scaled
         # with BAR size. Served behavior is the learned model or the fallback.
@@ -1746,7 +1763,7 @@ class PCILeechContextBuilder:
         return config
 
     def _record_served_bar_fidelity(self, config: Dict[str, Any]) -> None:
-        """Make the generic-BAR fallback an explicit, logged build property.
+        """Record generic-BAR fallback behavior.
 
         Without a learned model for the served BAR the controller instantiates
         the board's generic implementation: byte-writable RAM decoded on

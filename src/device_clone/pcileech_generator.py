@@ -102,6 +102,7 @@ class PCILeechGenerationConfig:
     preloaded_config_space: Optional[bytes] = None
     enable_error_injection: bool = False
     writable_bar_fallback: bool = False
+    strict_bar_fidelity: bool = False
     # Legacy FT601 PHY: leave the MMCM PHY constraints out of the board XDC.
     ft601_legacy_phy: bool = False
     offline_capture: Optional[DonorSnapshot] = None
