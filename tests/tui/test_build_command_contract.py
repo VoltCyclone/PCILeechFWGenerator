@@ -391,7 +391,9 @@ def test_capture_collect_accepts_no_mmio_exercise():
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-@pytest.mark.parametrize("field", ["writable_bar_fallback", "ft601_legacy_phy"])
+@pytest.mark.parametrize(
+    "field", ["writable_bar_fallback", "strict_bar_fidelity", "ft601_legacy_phy"]
+)
 def test_build_opt_ins_reach_real_parser(field, enabled):
     from pcileechfwgenerator.tui.core.build_contract import build_command
 

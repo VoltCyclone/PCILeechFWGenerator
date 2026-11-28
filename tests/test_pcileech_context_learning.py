@@ -195,7 +195,9 @@ def test_bar_config_always_consumes_artifacts_even_with_flag_disabled(monkeypatc
     builder = object.__new__(PCILeechContextBuilder)
     builder.offline_capture = object()
     builder.device_bdf = "03:00.0"
-    bar = SimpleNamespace(index=0, size=4096, size_mb=4096 / (1024 * 1024))
+    bar = SimpleNamespace(
+        index=0, size=4096, size_mb=4096 / (1024 * 1024), is_memory=True
+    )
     builder.logger = logging.getLogger(__name__)
     monkeypatch.setattr(builder, "_analyze_bars", lambda _: [bar])
     monkeypatch.setattr(builder, "_select_primary_bar", lambda _: bar)
@@ -783,3 +785,89 @@ def test_live_build_bar_config_does_no_bar_mmio(monkeypatch, config, forbid_hard
     )
     assert "bar_samples" not in result
     assert result["served_bar_fidelity"] == "readonly_zero"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_stored_context_roundup_keeps_manifest_inside_donor(
+    tmp_path, monkeypatch, config, caplog, legacy
+):
+    import json
+
+    import pcileechfwgenerator.build as build
+    from pcileechfwgenerator.device_clone.register_evidence import Observation
+    from pcileechfwgenerator.exceptions import ContextError
+    from pcileechfwgenerator.templating.sv_overlay_generator import SVOverlayGenerator
+    from pcileechfwgenerator.templating.template_renderer import TemplateRenderer
+
+    from tests.test_multibar_serving import _context
+
+    service, _, _ = session(
+        tmp_path / "journals", LearningDiscovery.from_config(config)
+    )
+    manifest = service.run()
+    stored = _context()
+    bars = stored["bar_config"]
+    bars["bars"] = [{**bars["bars"][0], "size": 4096, "donor_size": 2048}]
+    bars["served_bars"] = [{**bars["served_bars"][0], "size": 4096}]
+    bars["aperture_size"] = 4096
+    bars["served_bar_aperture_roundup"] = {"3": {"donor_size": 1024}}
+    if legacy:
+        del bars["bars"][0]["donor_size"]
+        bars["served_bar_aperture_roundup"] = {
+            "index": 0,
+            "donor_size": 2048,
+            "cloned_size": 4096,
+            "host_bar_sizing_readback_differs": True,
+        }
+
+    snapshot = SimpleNamespace(context={"template_context": stored}, learning=manifest)
+    monkeypatch.setattr(build, "load_configured_snapshot", lambda _: snapshot)
+    builder = object.__new__(build.FirmwareBuilder)
+    builder.config = SimpleNamespace(bdf="0000:03:00.0", output_dir=tmp_path)
+    builder.logger = logging.getLogger(__name__)
+
+    rebuilt = builder._check_host_collected_context()
+    bar_config = rebuilt["bar_config"]
+    assert bar_config["aperture_size"] == bar_config["bar_models"][0]["size"] == 4096
+    assert "0x0" in bar_config["bar_models"][0]["regs"]
+    assert bar_config["served_bar_aperture_roundup"] == {
+        "0": {
+            "index": 0,
+            "donor_size": 2048,
+            "cloned_size": 4096,
+            "host_bar_sizing_readback_differs": True,
+        }
+    }
+    assert "BAR0 APERTURE ROUND-UP: donor size 2048 bytes" in caplog.text
+    builder._write_template_context_audit(rebuilt)
+    report = json.loads((tmp_path / "bar_model_report.json").read_text())
+    assert (
+        report["served_bar_aperture_roundup"]
+        == bar_config["served_bar_aperture_roundup"]
+    )
+    files = SVOverlayGenerator(
+        TemplateRenderer(), builder.logger
+    )._generate_bar_implementations(rebuilt)
+    assert "OFFSET_MASK = 32'h00000FFC" in files["pcileech_bar_impl_device.sv"]
+
+    last = manifest.observations[-1]
+    outside = Observation(
+        sequence_id=last.sequence_id + 1,
+        monotonic_ns=last.monotonic_ns + 1,
+        operation="read",
+        ref=last.ref.model_copy(update={"offset": 0x900}),
+        returned_value=1,
+        completion="ok",
+        source=last.source,
+        state_epoch=last.state_epoch,
+    )
+    assert outside.ref.space == "mem_bar"
+    snapshot.learning = manifest.model_copy(
+        update={"observations": (*manifest.observations, outside)}
+    )
+    with pytest.raises(ValueError, match="Register extends outside BAR"):
+        builder._check_host_collected_context()
+
+    builder.config.strict_bar_fidelity = True
+    with pytest.raises(ContextError, match=r"BAR0.*2048 bytes.*4 KiB.*--strict-bar"):
+        builder._check_host_collected_context()

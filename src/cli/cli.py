@@ -178,6 +178,11 @@ def build_sub(parser: argparse._SubParsersAction):
         ),
     )
     p.add_argument(
+        "--strict-bar-fidelity",
+        action="store_true",
+        help="Reject served memory BARs smaller than 4 KiB instead of rounding up",
+    )
+    p.add_argument(
         "--writable-bar-fallback",
         action="store_true",
         help=(
@@ -456,6 +461,7 @@ def main(argv: Optional[List[str]] = None):
             donor_template=getattr(args, "donor_template", None),
             enable_error_injection=getattr(args, "enable_error_injection", False),
             writable_bar_fallback=getattr(args, "writable_bar_fallback", False),
+            strict_bar_fidelity=getattr(args, "strict_bar_fidelity", False),
             ft601_legacy_phy=getattr(args, "ft601_legacy_phy", False),
         )
 

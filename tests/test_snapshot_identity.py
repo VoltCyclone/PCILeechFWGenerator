@@ -309,7 +309,7 @@ def test_bar_context_does_not_swallow_rejected_capture(tmp_path, monkeypatch):
     builder = PCILeechContextBuilder.__new__(PCILeechContextBuilder)
     builder.device_bdf = "0000:03:00.0"
     builder.logger = Mock()
-    bar = SimpleNamespace(index=0, size=4096, size_mb=4096 / 1024**2)
+    bar = SimpleNamespace(index=0, size=4096, size_mb=4096 / 1024**2, is_memory=True)
     for method, result in [
         ("_analyze_bars", [bar]),
         ("_select_primary_bar", bar),

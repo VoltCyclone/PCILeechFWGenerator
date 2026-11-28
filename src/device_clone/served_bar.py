@@ -2,9 +2,71 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal, Optional
+from dataclasses import replace
+from logging import Logger
+from typing import Any, Callable, Literal, Optional
 
+from pcileechfwgenerator.exceptions import ContextError
+from pcileechfwgenerator.string_utils import log_warning_safe, safe_format
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+def served_memory_bar_size(index: int, size: int, *, strict: bool) -> int:
+    """Validate a small donor memory aperture and choose its served size."""
+    if size >= 4096:
+        return size
+    if strict:
+        raise ContextError(
+            safe_format(
+                "BAR{index} is {size} bytes. Served memory BARs require at least "
+                "4 KiB. Remove --strict-bar-fidelity to allow rounding a "
+                "power-of-two aperture, or choose a donor with a larger BAR.",
+                index=index,
+                size=size,
+            )
+        )
+    if size <= 0 or size & (size - 1):
+        raise ContextError(
+            safe_format(
+                "BAR{index} is {size} bytes. A served memory BAR below 4 KiB "
+                "must have a positive power-of-two size.",
+                index=index,
+                size=size,
+            )
+        )
+    return 4096
+
+
+def apply_served_bar_roundups(
+    config: dict[str, Any],
+    models: dict[int, Any],
+    roundups: dict[int, tuple[int, int]],
+    logger: Logger,
+) -> None:
+    """Resize compiled models and report the corresponding aperture changes."""
+    if not roundups:
+        return
+    records = {}
+    for index, (donor_size, cloned_size) in roundups.items():
+        if index in models:
+            models[index] = replace(models[index], size=cloned_size)
+        records[str(index)] = {
+            "index": index,
+            "donor_size": donor_size,
+            "cloned_size": cloned_size,
+            "host_bar_sizing_readback_differs": True,
+        }
+        log_warning_safe(
+            logger,
+            "BAR{idx} APERTURE ROUND-UP: donor size {donor_size} bytes, cloned "
+            "size {cloned_size} bytes. Host BAR-sizing readback will differ "
+            "from the donor.",
+            prefix="BAR",
+            idx=index,
+            donor_size=donor_size,
+            cloned_size=cloned_size,
+        )
+    config["served_bar_aperture_roundup"] = records
 
 
 def _get(record: Any, name: str, default: Any = None) -> Any:
@@ -41,17 +103,24 @@ class ServedBar(BaseModel):
         return self
 
     @classmethod
-    def from_record(cls, record: Any, role: BarRole) -> "ServedBar":
-        """Adapt captured BAR records without changing their aperture geometry."""
+    def from_record(
+        cls,
+        record: Any,
+        role: BarRole,
+        memory_size: Optional[Callable[[int, int], int]] = None,
+    ) -> "ServedBar":
+        """Adapt a BAR record, applying the supplied memory aperture policy."""
         memory = _get(record, "is_memory")
         if memory is None:
             kind = _get(record, "bar_type")
             memory = kind == "memory" if isinstance(kind, str) else None
         if memory is None and _get(record, "is_io") is not None:
             memory = not _get(record, "is_io")
+        index = _get(record, "index")
+        size = _get(record, "size")
         return cls(
-            index=_get(record, "index"),
-            size=_get(record, "size"),
+            index=index,
+            size=memory_size(index, size) if memory and memory_size else size,
             is_memory=memory,
             is_64bit=_get(record, "is_64bit", False),
             prefetchable=_get(record, "prefetchable", False),
@@ -147,10 +216,14 @@ def select_served_bars(
     bars: list[Any],
     table_bir: Optional[int] = None,
     pba_bir: Optional[int] = None,
+    *,
+    memory_size: Optional[Callable[[int, int], int]] = None,
 ) -> tuple[ServedBar, ...]:
     """Serve the primary register BAR and, if needed, one captured MSI-X BAR."""
     if table_bir is None and pba_bir is None:
-        selected: tuple[ServedBar, ...] = (ServedBar.from_record(primary, "registers"),)
+        selected: tuple[ServedBar, ...] = (
+            ServedBar.from_record(primary, "registers", memory_size),
+        )
     else:
         if table_bir != pba_bir:
             raise ValueError("MSI-X table and PBA must occupy the same BAR")
@@ -158,10 +231,10 @@ def select_served_bars(
         if len(candidates) != 1:
             raise ValueError("MSI-X names no unique implemented BAR")
         if table_bir == _get(primary, "index"):
-            selected = (ServedBar.from_record(primary, "registers+msix"),)
+            selected = (ServedBar.from_record(primary, "registers+msix", memory_size),)
         else:
             selected = (
-                ServedBar.from_record(primary, "registers"),
-                ServedBar.from_record(candidates[0], "msix"),
+                ServedBar.from_record(primary, "registers", memory_size),
+                ServedBar.from_record(candidates[0], "msix", memory_size),
             )
     return served_bars_from_config({"served_bars": selected}) or ()

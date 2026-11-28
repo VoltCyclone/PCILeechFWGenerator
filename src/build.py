@@ -23,7 +23,7 @@ from concurrent.futures import (
 )
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from concurrent.futures import as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -127,6 +127,7 @@ def _rederive_bar_models(
     snapshot: Any,
     *,
     writable_bar_fallback: bool = False,
+    strict_bar_fidelity: bool = False,
 ) -> Dict[str, Any]:
     """Never serve BAR models carried inside a stored template context.
 
@@ -137,6 +138,9 @@ def _rederive_bar_models(
     from pcileechfwgenerator.device_clone.bar_model_loader import (
         serialize_bar_model,
     )
+    from pcileechfwgenerator.device_clone.pcileech_context import (
+        _EVIDENCE_ONLY_BAR_KEYS,
+    )
     from pcileechfwgenerator.device_clone.register_policy import (
         LearningBuildBlocked,
         compilation_report,
@@ -146,8 +150,10 @@ def _rederive_bar_models(
         served_bar_fidelity,
     )
     from pcileechfwgenerator.device_clone.served_bar import (
+        apply_served_bar_roundups,
         register_bar_config,
         served_bars_from_config,
+        served_memory_bar_size,
     )
 
     def record_fidelity(config: Dict[str, Any]) -> None:
@@ -170,47 +176,117 @@ def _rederive_bar_models(
     bar_config = context.get("bar_config")
     if not isinstance(bar_config, dict):
         return context
+    legacy_roundup = bar_config.get("served_bar_aperture_roundup")
     bar_config = {
-        k: v
-        for k, v in bar_config.items()
-        if k
-        not in (
-            "bar_models",
-            "bar_model_report",
-            "served_bar_fidelity",
-            "served_bar_fidelities",
-            "bar_fallback",
-        )
+        k: v for k, v in bar_config.items() if k not in _EVIDENCE_ONLY_BAR_KEYS
     }
+
+    def field(bar: Any, name: str) -> Any:
+        return bar.get(name) if isinstance(bar, dict) else getattr(bar, name, None)
+
+    descriptors = bar_config.get("served_bars")
+    if descriptors is None:
+        register_index = bar_config.get(
+            "served_bar_index", bar_config.get("bar_index", 0)
+        )
+        served_indexes = {register_index}
+    else:
+        served_indexes = {field(bar, "index") for bar in descriptors}
+        register_index = next(
+            (
+                field(bar, "index")
+                for bar in descriptors
+                if field(bar, "role") in ("registers", "registers+msix")
+            ),
+            None,
+        )
+    bars = bar_config.get("bars")
+    memory_bars = []
+    roundups = {}
+    resized_bars = []
+    for bar in bars if bars is not None else descriptors or ():
+        index = field(bar, "index")
+        size = field(bar, "size")
+        donor_size = field(bar, "donor_size")
+        if (
+            type(index) is int
+            and type(size) is int
+            and field(bar, "is_memory") is not False
+            and field(bar, "is_io") is not True
+        ):
+            # Earlier captures recorded the primary donor aperture only in the
+            # single-BAR report. Recover that size only when its geometry agrees.
+            if (
+                donor_size is None
+                and index == register_index
+                and isinstance(legacy_roundup, dict)
+                and legacy_roundup.get("index") == index
+                and legacy_roundup.get("cloned_size") == size == 4096
+                and legacy_roundup.get("host_bar_sizing_readback_differs") is True
+            ):
+                candidate = legacy_roundup.get("donor_size")
+                if type(candidate) is int and 0 < candidate < size:
+                    donor_size = candidate
+            if donor_size is None:
+                donor_size = size
+            if type(donor_size) is not int or donor_size > size:
+                raise ValueError("donor size disagrees with stored BAR aperture")
+            if index in served_indexes:
+                cloned_size = served_memory_bar_size(
+                    index, donor_size, strict=strict_bar_fidelity
+                )
+                if cloned_size != donor_size:
+                    if size not in (donor_size, cloned_size):
+                        raise ValueError(
+                            "donor size disagrees with served BAR aperture"
+                        )
+                    roundups[index] = (donor_size, cloned_size)
+                    if isinstance(bar, dict):
+                        bar = {**bar, "size": cloned_size, "donor_size": donor_size}
+                    elif size != cloned_size:
+                        bar = replace(bar, size=cloned_size, donor_size=donor_size)
+            if donor_size > 0:
+                memory_bars.append((index, donor_size))
+        resized_bars.append(bar)
+
+    if roundups:
+        bar_config["bars"] = resized_bars
+        if descriptors is not None:
+            updated_descriptors = []
+            for bar in descriptors:
+                index = field(bar, "index")
+                if index in roundups:
+                    donor_size, cloned_size = roundups[index]
+                    if field(bar, "size") == donor_size:
+                        raw = bar if isinstance(bar, dict) else bar.model_dump()
+                        bar = {**raw, "size": cloned_size}
+                updated_descriptors.append(bar)
+            bar_config["served_bars"] = updated_descriptors
+        if register_index in roundups:
+            donor_size, cloned_size = roundups[register_index]
+            if bar_config.get("aperture_size") in (None, donor_size):
+                bar_config["aperture_size"] = cloned_size
+
     bar_config = register_bar_config(bar_config)
     bar_config["bar_fallback"] = (
         "generic_ram" if writable_bar_fallback else "readonly_zero"
     )
     context["bar_config"] = bar_config
-    if learning is None:
-        bar_config["bar_model_report"] = {}
-        record_fidelity(bar_config)
-        return context
-
-    def field(bar: Any, name: str) -> Any:
-        return bar.get(name) if isinstance(bar, dict) else getattr(bar, name, None)
-
-    memory_bars = [
-        (field(bar, "index"), field(bar, "size"))
-        for bar in bar_config.get("bars") or []
-        if type(field(bar, "index")) is int
-        and type(field(bar, "size")) is int
-        and field(bar, "size") > 0
-        and field(bar, "is_memory") is not False
-    ]
-    results = compile_manifest_bar_models(learning, memory_bars, include_empty=True)
+    results = (
+        compile_manifest_bar_models(learning, memory_bars, include_empty=True)
+        if learning is not None
+        else {}
+    )
     served = servable_models(results)
+    apply_served_bar_roundups(bar_config, served, roundups, get_logger(__name__))
     if served:
         bar_config["bar_models"] = {
             index: serialize_bar_model(model) for index, model in served.items()
         }
     bar_config["bar_model_report"] = compilation_report(results)
     record_fidelity(bar_config)
+    if learning is None:
+        return context
     for index, mode in bar_config["served_bar_fidelities"].items():
         if int(index) != bar_config.get("served_bar_index", 0) and mode in (
             "generic_ram",
@@ -278,6 +354,7 @@ class BuildConfiguration:
     enable_error_injection: bool = False
     # Opt-out: serve generic writable RAM when the served BAR has no model.
     writable_bar_fallback: bool = False
+    strict_bar_fidelity: bool = False
     # Legacy FT601 PHY (FT601_PHY_MMCM=0) on boards that default to the MMCM one.
     ft601_legacy_phy: bool = False
     disable_vfio: bool = False
@@ -844,6 +921,7 @@ class ConfigurationManager:
             vivado_timeout=getattr(args, "vivado_timeout", 3600),
             enable_error_injection=getattr(args, "enable_error_injection", False),
             writable_bar_fallback=getattr(args, "writable_bar_fallback", False),
+            strict_bar_fidelity=getattr(args, "strict_bar_fidelity", False),
             ft601_legacy_phy=getattr(args, "ft601_legacy_phy", False),
             disable_vfio=disable_vfio,
             enable_mmio_learning=enable_mmio_learning,
@@ -1315,6 +1393,7 @@ class FirmwareBuilder:
                     "skipping container VFIO operations",
                     prefix="HOST_CFG",
                 )
+                self._write_template_context_audit(host_context)
                 self.build_logger.pop_phase("host_context_generation")
             else:
                 # Fallback to container-based generation with MSI-X preloading
@@ -1539,6 +1618,7 @@ class FirmwareBuilder:
                 self.config, "enable_error_injection", False
             ),
             writable_bar_fallback=getattr(self.config, "writable_bar_fallback", False),
+            strict_bar_fidelity=getattr(self.config, "strict_bar_fidelity", False),
             ft601_legacy_phy=getattr(self.config, "ft601_legacy_phy", False),
             preloaded_config_space=preloaded_config_space,
             offline_capture=offline_capture,
@@ -1625,6 +1705,7 @@ class FirmwareBuilder:
                 writable_bar_fallback=getattr(
                     self.config, "writable_bar_fallback", False
                 ),
+                strict_bar_fidelity=getattr(self.config, "strict_bar_fidelity", False),
             )
         return None
 
@@ -1692,9 +1773,12 @@ class FirmwareBuilder:
             )
             raise PCILeechBuildError(f"Failed to generate config space hex: {e}") from e
 
-        # Emit audit file of top-level template context keys to verify propagation.
+        self._write_template_context_audit(result.get("template_context") or {})
+        return result
+
+    def _write_template_context_audit(self, ctx: Dict[str, Any]) -> None:
+        """Write template key and BAR fidelity reports for the build."""
         try:
-            ctx = result.get("template_context", {}) or {}
             keys = sorted(ctx.keys())
             audit = {
                 "context_key_count": len(keys),
@@ -1709,16 +1793,16 @@ class FirmwareBuilder:
                 # What the served BAR actually emulates, and every learned
                 # behavior that was left out (never silent).
                 with open(self.config.output_dir / "bar_model_report.json", "w") as f:
-                    json.dump(
-                        {
-                            "served_bar_index": bar_config.get("served_bar_index"),
-                            "served_bar_fidelity": bar_config["served_bar_fidelity"],
-                            "bars": bar_config.get("bar_model_report", {}),
-                        },
-                        f,
-                        indent=2,
-                        default=str,
-                    )
+                    report = {
+                        "served_bar_index": bar_config.get("served_bar_index"),
+                        "served_bar_fidelity": bar_config["served_bar_fidelity"],
+                        "bars": bar_config.get("bar_model_report", {}),
+                    }
+                    if "served_bar_aperture_roundup" in bar_config:
+                        report["served_bar_aperture_roundup"] = bar_config[
+                            "served_bar_aperture_roundup"
+                        ]
+                    json.dump(report, f, indent=2, default=str)
             log_debug_safe(
                 self.logger,
                 safe_format(
@@ -1734,8 +1818,6 @@ class FirmwareBuilder:
                 safe_format("Template context audit skipped: {err}", err=str(e)),
                 prefix="BUILD",
             )
-
-        return result
 
     def _inject_msix(self, result: Dict[str, Any], msix_data: MSIXData) -> None:
         """Inject MSI-X data into generation result."""
@@ -2459,6 +2541,11 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     )
 
     parser.add_argument(
+        "--strict-bar-fidelity",
+        action="store_true",
+        help="Reject served memory BARs smaller than 4 KiB instead of rounding up",
+    )
+    parser.add_argument(
         "--writable-bar-fallback",
         action="store_true",
         help=(
@@ -2806,6 +2893,8 @@ def _build_reproduction_command(args: argparse.Namespace) -> str:
         parts.append("--enable-error-injection")
     if getattr(args, "writable_bar_fallback", False):
         parts.append("--writable-bar-fallback")
+    if getattr(args, "strict_bar_fidelity", False):
+        parts.append("--strict-bar-fidelity")
     if getattr(args, "ft601_legacy_phy", False):
         parts.append("--ft601-legacy-phy")
     return " ".join(parts)

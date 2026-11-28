@@ -110,6 +110,94 @@ def test_context_builder_selects_separate_msix_bar_and_reports_its_unknown_fidel
     }
 
 
+@pytest.fixture
+def register_bar_builder(monkeypatch):
+    from pcileechfwgenerator.device_clone.pcileech_context import PCILeechContextBuilder
+
+    builder = object.__new__(PCILeechContextBuilder)
+    builder.logger = logging.getLogger("multibar")
+    builder.device_bdf = "0000:01:00.1"
+    monkeypatch.setattr(builder, "_analyze_bars", lambda bars: bars)
+    return builder
+
+
+@pytest.mark.parametrize("donor_size, cloned_size", [(2048, 4096), (8192, 8192)])
+def test_register_bar_aperture_and_learned_decode_agree(
+    register_bar_builder, monkeypatch, caplog, donor_size, cloned_size
+):
+    from pcileechfwgenerator.device_clone.bar_model_loader import BarModel, RegisterSpec
+
+    from tests.test_pcie_ip_donor_override_bar import _mem_bar
+
+    bar = _mem_bar(5, donor_size)
+    bar.get_size_encoding()
+    register = RegisterSpec(offset=0x7FC, width=4, reset=1, rw_mask=0, hints={})
+    model = BarModel(size=donor_size, registers={register.offset: register})
+
+    def load_models(*, bar_configs, **kwargs):
+        assert bar_configs[0].size == donor_size
+        return {5: model}
+
+    monkeypatch.setattr(
+        register_bar_builder, "_capture_or_load_bar_models", load_models
+    )
+    config = register_bar_builder._build_bar_config({"bars": [bar]}, None)
+    assert config["aperture_size"] == bar.size == cloned_size
+    assert bar.get_size_encoding() == _mem_bar(5, cloned_size).get_size_encoding()
+    (served,) = served_bars_from_config(config)
+    assert (served.index, served.size) == (5, cloned_size)
+    assert config["bar_models"][5]["size"] == cloned_size
+    assert model.size == donor_size
+
+    # Snapshot the round-up record before _generate_bar_implementations wraps the
+    # shared bar_config into TemplateObjects in place.
+    roundup_present = "served_bar_aperture_roundup" in config
+    roundup_record = deepcopy(config.get("served_bar_aperture_roundup"))
+
+    context = _context()
+    context["bar_config"] = config
+    generator = SVOverlayGenerator(TemplateRenderer(), logging.getLogger("multibar"))
+    files = generator._generate_bar_implementations(context)
+    mask = "00000FFC" if cloned_size == 4096 else "00001FFC"
+    assert f"OFFSET_MASK = 32'h{mask}" in files["pcileech_bar_impl_device.sv"]
+
+    if donor_size != cloned_size:
+        assert roundup_record["5"] == {
+            "index": 5,
+            "donor_size": 2048,
+            "cloned_size": 4096,
+            "host_bar_sizing_readback_differs": True,
+        }
+        assert "BAR5 APERTURE ROUND-UP: donor size 2048 bytes" in caplog.text
+        assert "cloned size 4096 bytes" in caplog.text
+        assert "Host BAR-sizing readback will differ from the donor" in caplog.text
+    else:
+        assert not roundup_present
+        assert not any(record.levelno >= logging.WARNING for record in caplog.records)
+
+
+def test_strict_bar_fidelity_rejects_sub_4k_before_loading_models(
+    register_bar_builder, monkeypatch
+):
+    from pcileechfwgenerator.build import parse_args
+    from pcileechfwgenerator.exceptions import ContextError
+
+    from tests.test_pcie_ip_donor_override_bar import _mem_bar
+
+    register_bar_builder.config = parse_args(
+        ["--board", "pcileech_35t325_x1", "--strict-bar-fidelity"]
+    )
+    monkeypatch.setattr(
+        register_bar_builder,
+        "_capture_or_load_bar_models",
+        lambda **kwargs: pytest.fail("Strict mode should reject before loading models"),
+    )
+    bar = _mem_bar(5, 2048)
+    with pytest.raises(ContextError, match=r"BAR5.*2048 bytes.*4 KiB.*--strict-bar"):
+        register_bar_builder._build_bar_config({"bars": [bar]}, None)
+    assert bar.size == 2048
+
+
 def test_two_64bit_bars_suppress_both_upper_partner_slots():
     from tests.test_bar_controller_index_serving import _impl_for_slot
 
@@ -209,10 +297,12 @@ def test_relocated_context_retains_bars_but_rederives_each_fidelity():
     context = _context()
     context["bar_config"]["bar_models"] = {"3": {"untrusted": True}}
     context["bar_config"]["served_bar_fidelities"] = {"3": "learned"}
+    context["bar_config"]["served_bar_aperture_roundup"] = {"3": {"donor_size": 2048}}
     rebuilt = _rederive_bar_models(context, SimpleNamespace(learning=None))
     config = rebuilt["bar_config"]
     assert config["served_bars"] == context["bar_config"]["served_bars"]
     assert "bar_models" not in config
+    assert "served_bar_aperture_roundup" not in config
     assert config["served_bar_fidelities"] == {
         "0": "readonly_zero",
         "3": "readonly_zero",
@@ -550,3 +640,68 @@ def test_msix_bar_is_enabled_before_its_bir_is_set():
     assert "CONFIG.MSIx_Table_BIR BAR_3" in lines
     for key in ("CONFIG.MSIx_Table_BIR BAR_3", "CONFIG.MSIx_PBA_BIR BAR_3"):
         assert lines.index("CONFIG.Bar3_Enabled true") < lines.index(key)
+
+
+@pytest.mark.parametrize("stored", [False, True])
+@pytest.mark.parametrize("size, strict", [(2048, False), (2048, True), (3072, False)])
+def test_separate_msix_bar_uses_the_served_aperture_policy(
+    register_bar_builder, monkeypatch, caplog, stored, size, strict
+):
+    from types import SimpleNamespace
+
+    from pcileechfwgenerator.build import _rederive_bar_models
+    from pcileechfwgenerator.device_clone.bar_model_loader import BarModel, RegisterSpec
+    from pcileechfwgenerator.exceptions import ContextError
+
+    from tests.test_pcie_ip_donor_override_bar import _mem_bar
+
+    if stored:
+        context = _context()
+        config = context["bar_config"]
+        config["aperture_size"] = 16384
+        for records in (config["bars"], config["served_bars"]):
+            records[0]["size"] = 16384
+            records[1]["size"] = size
+
+        def rebuild():
+            return _rederive_bar_models(
+                context, SimpleNamespace(learning=None), strict_bar_fidelity=strict
+            )["bar_config"]
+
+    else:
+        bars = [_mem_bar(0, 16384), _mem_bar(3, size)]
+        register_bar_builder.config = SimpleNamespace(strict_bar_fidelity=strict)
+        register = RegisterSpec(offset=0x100, width=4, reset=1, rw_mask=0, hints={})
+
+        def load_models(*, bar_configs, **kwargs):
+            assert [bar.size for bar in bar_configs] == [16384, size]
+            return {3: BarModel(size=size, registers={register.offset: register})}
+
+        monkeypatch.setattr(
+            register_bar_builder, "_capture_or_load_bar_models", load_models
+        )
+
+        def rebuild():
+            return register_bar_builder._build_bar_config(
+                {"bars": bars},
+                None,
+                msix_data=_msix(served=3, vectors=10, table=0, pba=0x200),
+            )
+
+    if strict or size != 2048:
+        message = (
+            r"BAR3.*2048 bytes.*--strict-bar"
+            if strict
+            else r"BAR3.*3072 bytes.*power-of-two"
+        )
+        with pytest.raises(ContextError, match=message):
+            rebuild()
+        return
+
+    config = rebuild()
+    assert config["aperture_size"] == 16384
+    assert [bar.size for bar in served_bars_from_config(config)] == [16384, 4096]
+    assert config["served_bar_aperture_roundup"]["3"]["donor_size"] == 2048
+    assert "BAR3 APERTURE ROUND-UP" in caplog.text
+    if not stored:
+        assert config["bar_models"][3]["size"] == 4096
