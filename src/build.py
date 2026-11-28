@@ -18,14 +18,12 @@ import os
 import re
 import sys
 import time
-from concurrent.futures import (
-    ThreadPoolExecutor,
-)
+from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from concurrent.futures import as_completed
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, is_dataclass, replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 from pcileechfwgenerator.host_collect.offline import MSIX_LAYOUT_FIELDS
 from pcileechfwgenerator.host_collect.snapshot import (
@@ -122,6 +120,124 @@ def _optional_int(value: Optional[Union[int, str]]) -> Optional[int]:
         return None
 
 
+def _bar_field(bar: object, name: str) -> object:
+    """Read a field from a stored BAR record (dict or object)."""
+    if isinstance(bar, dict):
+        return bar.get(name)
+    return getattr(bar, name, None)
+
+
+def _bar_int(bar: object, name: str) -> Optional[int]:
+    """Read an integer BAR field, rejecting bools and non-integers."""
+    value = _bar_field(bar, name)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return None
+
+
+def _stored_served_bar_indexes(
+    bar_config: Dict[str, object],
+) -> Tuple[Set[object], object]:
+    """Return the served BAR indexes and the register BAR index."""
+    descriptors = bar_config.get("served_bars")
+    if not isinstance(descriptors, (list, tuple)):
+        register_index = bar_config.get(
+            "served_bar_index", bar_config.get("bar_index", 0)
+        )
+        return {register_index}, register_index
+    register_index = next(
+        (
+            _bar_field(bar, "index")
+            for bar in descriptors
+            if _bar_field(bar, "role") in ("registers", "registers+msix")
+        ),
+        None,
+    )
+    return {_bar_field(bar, "index") for bar in descriptors}, register_index
+
+
+def _legacy_donor_size(legacy_roundup: object, index: int, size: int) -> Optional[int]:
+    """Recover a donor size from an older single-BAR round-up record.
+
+    Used only when the record's geometry agrees with the stored aperture.
+    """
+    if not isinstance(legacy_roundup, dict):
+        return None
+    if not (
+        legacy_roundup.get("index") == index
+        and legacy_roundup.get("cloned_size") == size == 4096
+        and legacy_roundup.get("host_bar_sizing_readback_differs") is True
+    ):
+        return None
+    candidate = _bar_int(legacy_roundup, "donor_size")
+    if candidate is not None and 0 < candidate < size:
+        return candidate
+    return None
+
+
+def _resized_record(bar: object, cloned_size: int, donor_size: int) -> object:
+    """Return a copy of a stored BAR record with the served aperture size."""
+    if isinstance(bar, dict):
+        return {**bar, "size": cloned_size, "donor_size": donor_size}
+    if is_dataclass(bar) and not isinstance(bar, type):
+        return replace(bar, size=cloned_size, donor_size=donor_size)
+    raise ValueError("stored BAR record cannot be resized")
+
+
+def _resolve_stored_memory_bar(
+    bar: object,
+    *,
+    served: bool,
+    legacy_roundup: object,
+    strict: bool,
+    size_policy: Callable[..., int],
+) -> Tuple[object, int, Optional[Tuple[int, int]]]:
+    """Apply the served-aperture policy to one stored BAR record.
+
+    Returns the (possibly resized) record, the donor size to bound evidence
+    with (0 when the record is not a sized memory BAR), and the
+    ``(donor_size, cloned_size)`` round-up when one applies.
+    """
+    index = _bar_int(bar, "index")
+    size = _bar_int(bar, "size")
+    is_memory = (
+        _bar_field(bar, "is_memory") is not False
+        and _bar_field(bar, "is_io") is not True
+    )
+    if index is None or size is None or not is_memory:
+        return bar, 0, None
+
+    donor_size: Optional[int] = size
+    if _bar_field(bar, "donor_size") is not None:
+        donor_size = _bar_int(bar, "donor_size")
+    else:
+        donor_size = _legacy_donor_size(legacy_roundup, index, size) or size
+    if donor_size is None or donor_size > size:
+        raise ValueError("donor size disagrees with stored BAR aperture")
+    if not served:
+        return bar, max(donor_size, 0), None
+
+    cloned_size = size_policy(index, donor_size, strict=strict)
+    if cloned_size == donor_size:
+        return bar, max(donor_size, 0), None
+    if size not in (donor_size, cloned_size):
+        raise ValueError("donor size disagrees with served BAR aperture")
+    if size != cloned_size or isinstance(bar, dict):
+        bar = _resized_record(bar, cloned_size, donor_size)
+    return bar, donor_size, (donor_size, cloned_size)
+
+
+def _resize_stored_descriptor(
+    bar: object, roundups: Dict[object, Tuple[int, int]]
+) -> object:
+    """Resize a stored served-BAR descriptor that still has its donor size."""
+    roundup = roundups.get(_bar_field(bar, "index"))
+    if roundup is None or _bar_field(bar, "size") != roundup[0]:
+        return bar
+    raw = bar if isinstance(bar, dict) else getattr(bar, "model_dump")()
+    return {**raw, "size": roundup[1]}
+
+
 def _rederive_bar_models(
     template_context: Dict[str, Any],
     snapshot: Any,
@@ -135,9 +251,7 @@ def _rederive_bar_models(
     manifest is evidence. Strip every stored model and re-derive them through
     the same trust boundary Stage 2 uses (``compile_manifest_bar_models``).
     """
-    from pcileechfwgenerator.device_clone.bar_model_loader import (
-        serialize_bar_model,
-    )
+    from pcileechfwgenerator.device_clone.bar_model_loader import serialize_bar_model
     from pcileechfwgenerator.device_clone.pcileech_context import (
         _EVIDENCE_ONLY_BAR_KEYS,
     )
@@ -181,87 +295,33 @@ def _rederive_bar_models(
         k: v for k, v in bar_config.items() if k not in _EVIDENCE_ONLY_BAR_KEYS
     }
 
-    def field(bar: Any, name: str) -> Any:
-        return bar.get(name) if isinstance(bar, dict) else getattr(bar, name, None)
-
     descriptors = bar_config.get("served_bars")
-    if descriptors is None:
-        register_index = bar_config.get(
-            "served_bar_index", bar_config.get("bar_index", 0)
-        )
-        served_indexes = {register_index}
-    else:
-        served_indexes = {field(bar, "index") for bar in descriptors}
-        register_index = next(
-            (
-                field(bar, "index")
-                for bar in descriptors
-                if field(bar, "role") in ("registers", "registers+msix")
-            ),
-            None,
-        )
+    served_indexes, register_index = _stored_served_bar_indexes(bar_config)
     bars = bar_config.get("bars")
     memory_bars = []
-    roundups = {}
+    roundups: Dict[object, Tuple[int, int]] = {}
     resized_bars = []
     for bar in bars if bars is not None else descriptors or ():
-        index = field(bar, "index")
-        size = field(bar, "size")
-        donor_size = field(bar, "donor_size")
-        if (
-            type(index) is int
-            and type(size) is int
-            and field(bar, "is_memory") is not False
-            and field(bar, "is_io") is not True
-        ):
-            # Earlier captures recorded the primary donor aperture only in the
-            # single-BAR report. Recover that size only when its geometry agrees.
-            if (
-                donor_size is None
-                and index == register_index
-                and isinstance(legacy_roundup, dict)
-                and legacy_roundup.get("index") == index
-                and legacy_roundup.get("cloned_size") == size == 4096
-                and legacy_roundup.get("host_bar_sizing_readback_differs") is True
-            ):
-                candidate = legacy_roundup.get("donor_size")
-                if type(candidate) is int and 0 < candidate < size:
-                    donor_size = candidate
-            if donor_size is None:
-                donor_size = size
-            if type(donor_size) is not int or donor_size > size:
-                raise ValueError("donor size disagrees with stored BAR aperture")
-            if index in served_indexes:
-                cloned_size = served_memory_bar_size(
-                    index, donor_size, strict=strict_bar_fidelity
-                )
-                if cloned_size != donor_size:
-                    if size not in (donor_size, cloned_size):
-                        raise ValueError(
-                            "donor size disagrees with served BAR aperture"
-                        )
-                    roundups[index] = (donor_size, cloned_size)
-                    if isinstance(bar, dict):
-                        bar = {**bar, "size": cloned_size, "donor_size": donor_size}
-                    elif size != cloned_size:
-                        bar = replace(bar, size=cloned_size, donor_size=donor_size)
-            if donor_size > 0:
-                memory_bars.append((index, donor_size))
+        index = _bar_field(bar, "index")
+        bar, donor_size, roundup = _resolve_stored_memory_bar(
+            bar,
+            served=index in served_indexes,
+            legacy_roundup=legacy_roundup if index == register_index else None,
+            strict=strict_bar_fidelity,
+            size_policy=served_memory_bar_size,
+        )
+        if roundup is not None:
+            roundups[index] = roundup
+        if donor_size:
+            memory_bars.append((index, donor_size))
         resized_bars.append(bar)
 
     if roundups:
         bar_config["bars"] = resized_bars
         if descriptors is not None:
-            updated_descriptors = []
-            for bar in descriptors:
-                index = field(bar, "index")
-                if index in roundups:
-                    donor_size, cloned_size = roundups[index]
-                    if field(bar, "size") == donor_size:
-                        raw = bar if isinstance(bar, dict) else bar.model_dump()
-                        bar = {**raw, "size": cloned_size}
-                updated_descriptors.append(bar)
-            bar_config["served_bars"] = updated_descriptors
+            bar_config["served_bars"] = [
+                _resize_stored_descriptor(bar, roundups) for bar in descriptors
+            ]
         if register_index in roundups:
             donor_size, cloned_size = roundups[register_index]
             if bar_config.get("aperture_size") in (None, donor_size):

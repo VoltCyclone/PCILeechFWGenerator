@@ -105,7 +105,7 @@ class ServedBar(BaseModel):
     @classmethod
     def from_record(
         cls,
-        record: Any,
+        record: object,
         role: BarRole,
         memory_size: Optional[Callable[[int, int], int]] = None,
     ) -> "ServedBar":
