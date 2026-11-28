@@ -7,12 +7,211 @@ from conventional-commit messages by git-cliff.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.20.1] - 2026-11-28
+
+### Bug Fixes
+
+- Round sub-4 KiB served memory BARs up to 4 KiB ([#706](https://github.com/voltcyclone/PCILeechFWGenerator/pull/706)) (4bd3cf4)
+
+### Dependencies
+
+- :arrow_up:(deps): update pyfakefs requirement from >=6.2.0 to >=6.3.2 ([#693](https://github.com/voltcyclone/PCILeechFWGenerator/pull/693)) (45c9691)
+- :arrow_up:(deps): Update pytest-benchmark requirement ([#695](https://github.com/voltcyclone/PCILeechFWGenerator/pull/695)) (605413b)
+- :arrow_up:(deps): Update coverage requirement from >=7.16.2 to >=7.17.3 ([#696](https://github.com/voltcyclone/PCILeechFWGenerator/pull/696)) (2f683b0)
+- :arrow_up:(deps): Bump ubuntu from 24.04 to 26.04 ([#699](https://github.com/voltcyclone/PCILeechFWGenerator/pull/699)) (fbc4aef)
+- :arrow_up:(deps): Bump actions/setup-python from 6.3.0 to 7.1.0 ([#700](https://github.com/voltcyclone/PCILeechFWGenerator/pull/700)) (8ae335f)
+- :arrow_up:(deps): Bump actions/labeler from 6.2.0 to 7.0.0 ([#701](https://github.com/voltcyclone/PCILeechFWGenerator/pull/701)) (123f789)
+- :arrow_up:(deps): Bump actions/stale from 10.4.0 to 11.0.0 ([#702](https://github.com/voltcyclone/PCILeechFWGenerator/pull/702)) (066129a)
+
+### Maintenance
+
+- Untrack personal env files and gitignore them ([#703](https://github.com/voltcyclone/PCILeechFWGenerator/pull/703)) (741f40f)
+- Bump site submodule for v0.20.0 docs; fix module path in CLAUDE.md (3ae4bb0)
+
+## [0.20.0] - 2026-11-20
+
+### Features
+
+- MSI-X serving, requester tracking and gated real-donor builds ([#698](https://github.com/voltcyclone/PCILeechFWGenerator/pull/698)) (5d6f45d)
+- Add CaptainDMA M2 100T support ([#690](https://github.com/voltcyclone/PCILeechFWGenerator/pull/690)) *(boards)* (71ad6b7)
+
+### Maintenance
+
+- Bump wiki submodule to the VoltCyclone link fix (0c2dcd9)
+- Bump voltcyclone-fpga to upstream sync (5a1314c) ([#691](https://github.com/voltcyclone/PCILeechFWGenerator/pull/691)) *(submodule)* (f602639)
+
+## [0.19.4] - 2026-11-03
+
+### Bug Fixes
+
+- Harden MSI-X sidecar handling and use raw donor subsystem IDs ([#682](https://github.com/voltcyclone/PCILeechFWGenerator/pull/682)) ([#689](https://github.com/voltcyclone/PCILeechFWGenerator/pull/689)) (ca63c0f)
+
+## [0.19.3] - 2026-11-03
+
+### Bug Fixes
+
+- Clone donor Status register; make installed CLI runnable from any directory ([#688](https://github.com/voltcyclone/PCILeechFWGenerator/pull/688)) (d312107)
+
+## [0.19.2] - 2026-11-03
+
+### Bug Fixes
+
+- Terminate standard capability chain at PCIe; drop malformed standard-space AER ([#687](https://github.com/voltcyclone/PCILeechFWGenerator/pull/687)) (91de339)
+
+## [0.19.1] - 2026-11-03
+
+### Bug Fixes
+
+- Correct standard-header capability list in cfgspace COE ([#686](https://github.com/voltcyclone/PCILeechFWGenerator/pull/686)) (9994e25)
+
+## [0.19.0] - 2026-11-03
+
+### Bug Fixes
+
+- Clone donor PCIe extended config space into COE ([#681](https://github.com/voltcyclone/PCILeechFWGenerator/pull/681)) (09d6421)
+
+### Dependencies
+
+- :arrow_up:(deps): update pytest-benchmark requirement ([#658](https://github.com/voltcyclone/PCILeechFWGenerator/pull/658)) (18ba9e7)
+- :arrow_up:(deps): bump codecov/codecov-action from 7.0.0 to 7.1.1 ([#667](https://github.com/voltcyclone/PCILeechFWGenerator/pull/667)) (c894b46)
+- :arrow_up:(deps): update coverage requirement from >=7.16.0 to >=7.16.2 ([#670](https://github.com/voltcyclone/PCILeechFWGenerator/pull/670)) (f838c56)
+- :arrow_up:(deps): update coverage requirement from >=7.15.0 to >=7.16.0 ([#663](https://github.com/voltcyclone/PCILeechFWGenerator/pull/663)) (5770787)
+- :arrow_up:(deps): bump actions/checkout from 6 to 7 ([#637](https://github.com/voltcyclone/PCILeechFWGenerator/pull/637)) (2fe42a4)
+- :arrow_up:(deps): bump actions/cache from 5 to 6 ([#639](https://github.com/voltcyclone/PCILeechFWGenerator/pull/639)) (1b6720e)
+- :arrow_up:(deps): Update memory-profiler requirement ([#598](https://github.com/voltcyclone/PCILeechFWGenerator/pull/598)) (30ad837)
+- :arrow_up:(deps): update coverage requirement from >=7.14.2 to >=7.15.0 ([#642](https://github.com/voltcyclone/PCILeechFWGenerator/pull/642)) (926d5b9)
+- :arrow_up:(deps): update coverage requirement from >=7.14.1 to >=7.14.2 ([#638](https://github.com/voltcyclone/PCILeechFWGenerator/pull/638)) (1e43b41)
+
+### Other
+
+- Offline capture workflow: land #675–#677 with review fixes, host lock and risk acceptance ([#683](https://github.com/voltcyclone/PCILeechFWGenerator/pull/683)) (f3a2fa5)
+
+## [0.18.0] - 2026-06-19
+
+### Dependencies
+
+- :arrow_up:(deps): bump codecov/codecov-action from 6.0.1 to 7.0.0 ([#632](https://github.com/voltcyclone/PCILeechFWGenerator/pull/632)) (a79a32d)
+- :arrow_up:(deps): update coverage requirement from >=7.14.0 to >=7.14.1 ([#628](https://github.com/voltcyclone/PCILeechFWGenerator/pull/628)) (253c564)
+
+### Maintenance
+
+- Bump docs site submodule (shared R2 logo) (9de7c3d)
+
+### Other
+
+- Harden donor-ID validation, fix BAR/template bugs, and clean up tests ([#636](https://github.com/voltcyclone/PCILeechFWGenerator/pull/636)) (eee791d)
+
+## [0.17.0] - 2026-06-08
+
+### Bug Fixes
+
+- Fail build when donor IDs missing instead of silent Xilinx-default firmware ([#634](https://github.com/voltcyclone/PCILeechFWGenerator/pull/634)) (6a68c73)
+
+## [0.17.0-beta.1] - 2026-06-02
+
+### Bug Fixes
+
+- Address CodeQL/AI quality findings ([#627](https://github.com/voltcyclone/PCILeechFWGenerator/pull/627)) (0ca2f92)
+
+### Dependencies
+
+- :arrow_up:(deps): Bump codecov/codecov-action from 6.0.0 to 6.0.1 ([#614](https://github.com/voltcyclone/PCILeechFWGenerator/pull/614)) (f93d693)
+- :arrow_up:(deps): Update pytest-benchmark requirement ([#595](https://github.com/voltcyclone/PCILeechFWGenerator/pull/595)) (ffdb675)
+
+### Features
+
+- Serve donor register BAR at its real PCI index ([#613](https://github.com/voltcyclone/PCILeechFWGenerator/pull/613)) ([#630](https://github.com/voltcyclone/PCILeechFWGenerator/pull/630)) *(bar)* (4e80815)
+
+## [0.16.0] - 2026-05-29
+
+### Bug Fixes
+
+- Patch XCI baseline with donor IDs before Vivado opens project ([#622](https://github.com/voltcyclone/PCILeechFWGenerator/pull/622)) ([#624](https://github.com/voltcyclone/PCILeechFWGenerator/pull/624)) *(vivado)* (1cc68cf)
+- Parse PCI IDs as hex + propagate subsystem IDs (#620, #621) ([#623](https://github.com/voltcyclone/PCILeechFWGenerator/pull/623)) *(donor)* (a06b254)
+- Discover .xdc constraints under src/ ([#616](https://github.com/voltcyclone/PCILeechFWGenerator/pull/616)) ([#618](https://github.com/voltcyclone/PCILeechFWGenerator/pull/618)) *(template-discovery)* (53cb7eb)
+- Pass config space as hex string to MSI-X parser ([#612](https://github.com/voltcyclone/PCILeechFWGenerator/pull/612)) ([#617](https://github.com/voltcyclone/PCILeechFWGenerator/pull/617)) *(host-collect)* (bdc044e)
+
+### Documentation
+
+- Remove internal issue-593 planning doc *(plans)* (c0caa7f)
+
+### Features
+
+- Patch XML-format XCI files with donor IDs (#622 follow-up) ([#625](https://github.com/voltcyclone/PCILeechFWGenerator/pull/625)) *(vivado)* (9bf34fd)
+
+### Other
+
+- Fix/xci xml donor ids ([#626](https://github.com/voltcyclone/PCILeechFWGenerator/pull/626)) (a730f72)
+- TUI correctness pass — 14 bug fixes (T1–T14) ([#609](https://github.com/voltcyclone/PCILeechFWGenerator/pull/609)) (d11bcd3)
+
+### Tests
+
+- Force Textual headless driver so App tests run without tty (CI fix) ([#619](https://github.com/voltcyclone/PCILeechFWGenerator/pull/619)) *(tui)* (869c522)
+
+## [0.16.0-beta.1] - 2026-05-18
+
+### Dependencies
+
+- :arrow_up:(deps): Bump actions/dependency-review-action from 4 to 5 ([#601](https://github.com/voltcyclone/PCILeechFWGenerator/pull/601)) (fd9a717)
+- :arrow_up:(deps): Update cryptography requirement ([#603](https://github.com/voltcyclone/PCILeechFWGenerator/pull/603)) (d7d010a)
+- :arrow_up:(deps): Update coverage requirement from >=7.13.5 to >=7.14.0 ([#604](https://github.com/voltcyclone/PCILeechFWGenerator/pull/604)) (79e4b86)
+
+### Maintenance
+
+- OSS community hygiene + Claude Code setup ([#607](https://github.com/voltcyclone/PCILeechFWGenerator/pull/607)) (44204d1)
+
+### Other
+
+- OSS hygiene + PCIe IP donor override (full 8-gap closure) ([#608](https://github.com/voltcyclone/PCILeechFWGenerator/pull/608)) (b4b0f2e)
+
+## [0.15.4] - 2026-05-12
+
+### Other
+
+- Clean up lint findings and harden subprocess usage ([#605](https://github.com/voltcyclone/PCILeechFWGenerator/pull/605)) (8bf9464)
+
+## [0.15.3] - 2026-05-12
+
+### Bug Fixes
+
+- Wipe stale Vivado state before each build *(build)* (5770fba)
+
+## [0.15.2] - 2026-05-05
+
+### Bug Fixes
+
+- Donor IDs in FIFO + IP CONFIG; unblock 75t484_x1 synthesis ([#593](https://github.com/voltcyclone/PCILeechFWGenerator/pull/593)) ([#600](https://github.com/voltcyclone/PCILeechFWGenerator/pull/600)) (26617ee)
+
+### Dependencies
+
+- :arrow_up:(deps): Update cryptography requirement ([#590](https://github.com/voltcyclone/PCILeechFWGenerator/pull/590)) (9aeda91)
+- :arrow_up:(deps): Update requests requirement from >=2.31.0 to >=2.33.1 ([#586](https://github.com/voltcyclone/PCILeechFWGenerator/pull/586)) (adeff27)
+- :arrow_up:(deps): Update tox requirement from >=4.0.0 to >=4.53.0 ([#588](https://github.com/voltcyclone/PCILeechFWGenerator/pull/588)) (0b07361)
+- :arrow_up:(deps): Update testcontainers requirement ([#587](https://github.com/voltcyclone/PCILeechFWGenerator/pull/587)) (cfc9ec2)
+- :arrow_up:(deps): Update sphinx-rtd-theme requirement ([#585](https://github.com/voltcyclone/PCILeechFWGenerator/pull/585)) (ba08b67)
+- :arrow_up:(deps): Update paramiko requirement from >=3.0.0 to >=4.0.0 ([#583](https://github.com/voltcyclone/PCILeechFWGenerator/pull/583)) (e6de9ca)
+- :arrow_up:(deps): Update pytest-timeout requirement ([#584](https://github.com/voltcyclone/PCILeechFWGenerator/pull/584)) (6f483ba)
+- :arrow_up:(deps): Update freezegun requirement from >=1.2.0 to >=1.5.5 ([#582](https://github.com/voltcyclone/PCILeechFWGenerator/pull/582)) (b9ea1a4)
+- :arrow_up:(deps): Update pyfakefs requirement from >=5.2.0 to >=6.2.0 ([#591](https://github.com/voltcyclone/PCILeechFWGenerator/pull/591)) (8d70a23)
+- :arrow_up:(deps): Update coverage requirement from >=7.0.0 to >=7.13.5 ([#589](https://github.com/voltcyclone/PCILeechFWGenerator/pull/589)) (241d20a)
+- :arrow_up:(deps): Bump codecov/codecov-action from 5.5.3 to 6.0.0 ([#573](https://github.com/voltcyclone/PCILeechFWGenerator/pull/573)) (6f488eb)
+
+## [0.15.1] - 2026-04-28
+
+### Bug Fixes
+
+- Stop overwriting board-correct sources with cross-board variants ([#581](https://github.com/voltcyclone/PCILeechFWGenerator/pull/581)) (82df493)
+
 ## [0.15.0] - 2026-04-25
 
 ### Dependencies
 
 - :arrow_up:(deps): Bump softprops/action-gh-release from 2 to 3 ([#577](https://github.com/voltcyclone/PCILeechFWGenerator/pull/577)) (601d594)
 - :arrow_up:(deps): Bump actions/github-script from 8 to 9 ([#578](https://github.com/voltcyclone/PCILeechFWGenerator/pull/578)) (f00923c)
+
+### Documentation
+
+- Release v0.15.0 *(changelog)* (7456296)
 
 ### Other
 
@@ -323,18 +522,11 @@ and the project follows [Semantic Versioning](https://semver.org/).
 ### Bug Fixes
 
 - Fix ([#400](https://github.com/voltcyclone/PCILeechFWGenerator/pull/400)) (1155560)
-
-## [0.13.29] - 2025-09-23
+- Fix part regression ([#396](https://github.com/voltcyclone/PCILeechFWGenerator/pull/396)) (d094c65)
 
 ### Other
 
 - 397 bug 01328 ([#398](https://github.com/voltcyclone/PCILeechFWGenerator/pull/398)) (dcc156f)
-
-## [0.13.28] - 2025-09-22
-
-### Bug Fixes
-
-- Fix part regression ([#396](https://github.com/voltcyclone/PCILeechFWGenerator/pull/396)) (d094c65)
 
 ## [0.13.27] - 2025-09-22
 
@@ -358,26 +550,9 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 - Bump vers (e1d0d2c)
 - 389 bug 01324 ([#390](https://github.com/voltcyclone/PCILeechFWGenerator/pull/390)) (3866411)
-
-## [0.13.24] - 2025-09-17
-
-### Other
-
 - Add missing module ([#388](https://github.com/voltcyclone/PCILeechFWGenerator/pull/388)) (9562e7d)
 
 ## [0.13.23] - 2025-09-17
-
-### Other
-
-- 384 bug build failed no configuration space data available in template context ([#385](https://github.com/voltcyclone/PCILeechFWGenerator/pull/385)) (0764b55)
-
-## [0.13.22] - 2025-09-16
-
-### Other
-
-- Pcileech cleanup and unit test improvement ([#383](https://github.com/voltcyclone/PCILeechFWGenerator/pull/383)) (47028c2)
-
-## [0.13.21] - 2025-09-15
 
 ### Bug Fixes
 
@@ -386,6 +561,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ### Other
 
+- 384 bug build failed no configuration space data available in template context ([#385](https://github.com/voltcyclone/PCILeechFWGenerator/pull/385)) (0764b55)
+- Pcileech cleanup and unit test improvement ([#383](https://github.com/voltcyclone/PCILeechFWGenerator/pull/383)) (47028c2)
 - Bump vers (7f5244b)
 
 ## [0.13.20] - 2025-09-12
@@ -394,26 +571,13 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 - :arrow_up:(deps): Bump codecov/codecov-action from 4 to 5 ([#324](https://github.com/voltcyclone/PCILeechFWGenerator/pull/324)) (c133af9)
 - :arrow_up:(deps): Bump actions/github-script from 7 to 8 ([#369](https://github.com/voltcyclone/PCILeechFWGenerator/pull/369)) (bba59e3)
-
-### Other
-
-- 375 bug 01319 ([#376](https://github.com/voltcyclone/PCILeechFWGenerator/pull/376)) (35b32dc)
-
-## [0.13.19] - 2025-09-11
-
-### Other
-
-- Bump version (ed9b828)
-- Allow visible register changes ([#374](https://github.com/voltcyclone/PCILeechFWGenerator/pull/374)) (4ab9480)
-
-## [0.13.18] - 2025-09-11
-
-### Dependencies
-
 - :arrow_up:(deps): Bump actions/setup-python from 5 to 6 ([#370](https://github.com/voltcyclone/PCILeechFWGenerator/pull/370)) (7be9fd0)
 
 ### Other
 
+- 375 bug 01319 ([#376](https://github.com/voltcyclone/PCILeechFWGenerator/pull/376)) (35b32dc)
+- Bump version (ed9b828)
+- Allow visible register changes ([#374](https://github.com/voltcyclone/PCILeechFWGenerator/pull/374)) (4ab9480)
 - 371 bug newst version - fix ([#373](https://github.com/voltcyclone/PCILeechFWGenerator/pull/373)) (36b102f)
 
 ## [0.13.17] - 2025-09-08
