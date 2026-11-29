@@ -148,6 +148,11 @@ def test_firmware_builder_passes_config_jobs(tmp_path, monkeypatch):
         ),
         logger=logging.getLogger(__name__),
         _device_config=None,
+        # run_vivado() opens with the relaxed-fidelity banner; no gaps here.
+        _cpl_timeout_fidelity_gaps=[],
+    )
+    builder._warn_relaxed_cpl_timeout_fidelity = (
+        build.FirmwareBuilder._warn_relaxed_cpl_timeout_fidelity.__get__(builder)
     )
     build.FirmwareBuilder.run_vivado(builder)
     assert runner.call_args.kwargs["vivado_jobs"] == 4

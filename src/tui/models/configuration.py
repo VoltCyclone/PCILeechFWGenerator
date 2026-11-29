@@ -140,6 +140,13 @@ class BuildConfiguration(BaseModel):
         default=False,
         description="Reject served memory BARs smaller than 4 KiB",
     )
+    strict_cpl_timeout_fidelity: bool = Field(
+        default=False,
+        description=(
+            "Abort when a donor completion-timeout capability cannot be "
+            "represented on this board (default: warn and record the gap)"
+        ),
+    )
     ft601_legacy_phy: bool = Field(
         default=False,
         description=(

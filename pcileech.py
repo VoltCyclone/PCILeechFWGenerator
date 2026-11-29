@@ -713,6 +713,15 @@ Environment Variables:
         help="Reject served memory BARs smaller than 4 KiB instead of rounding up",
     )
     build_parser.add_argument(
+        "--strict-cpl-timeout-fidelity",
+        action="store_true",
+        help=(
+            "Abort when a donor completion-timeout capability (DevCap2 ranges / "
+            "Disable Supported) cannot be represented on this board's IP, instead "
+            "of warning and building with the gap recorded"
+        ),
+    )
+    build_parser.add_argument(
         "--writable-bar-fallback",
         action="store_true",
         help=(
@@ -1563,6 +1572,8 @@ def _run_in_container(args, runtime: str, datastore: Path, output_dir: Path, log
         cmd.append("--writable-bar-fallback")
     if getattr(args, "strict_bar_fidelity", False):
         cmd.append("--strict-bar-fidelity")
+    if getattr(args, "strict_cpl_timeout_fidelity", False):
+        cmd.append("--strict-cpl-timeout-fidelity")
     if getattr(args, "ft601_legacy_phy", False):
         cmd.append("--ft601-legacy-phy")
     if getattr(args, "no_mmio_learning", False):

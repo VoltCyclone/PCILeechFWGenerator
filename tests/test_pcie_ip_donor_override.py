@@ -125,7 +125,8 @@ class TestApplyPcieIpDonorOverride:
     def test_writes_override_file(self, tmp_path):
         result = apply_pcie_ip_donor_override(tmp_path, _intel_donor())
 
-        assert result == {"override_path": tmp_path / "pcileech_donor_ip_overrides.tcl"}
+        assert result["override_path"] == tmp_path / "pcileech_donor_ip_overrides.tcl"
+        assert result["cpl_timeout_fidelity_gaps"] == []
         assert "CONFIG.Vendor_ID 8086" in result["override_path"].read_text()
 
     def test_idempotent(self, tmp_path):
@@ -276,6 +277,11 @@ class TestBuildWiringIpOverride:
         (tmp_path / "vivado_generate_project.tcl").write_text(_FAKE_GENERATE_PROJECT)
 
         builder = self._make_builder(tmp_path)
+        # Strict mode keeps the completion-timeout fields mandatory so this
+        # all-fields wiring check still sees Disable Supported=true. The default
+        # (warn) path strips an unqualified Disable Supported; that is covered by
+        # test_unqualified_disable_supported_* below.
+        builder.config.strict_cpl_timeout_fidelity = True
         result = {
             "template_context": {
                 "bar_config": {"bars": [{"index": 0, "size": 4096, "is_memory": True}]},
@@ -378,3 +384,141 @@ class TestBuildWiringIpOverride:
         assert any(
             "donor override failed" in rec.message.lower() for rec in caplog.records
         ), f"expected failure; logs were: {[rec.message for rec in caplog.records]}"
+
+    def test_unqualified_disable_supported_warns_not_aborts(self, tmp_path, caplog):
+        """Default (warn) build: a donor completion-timeout capability the IP
+        can't represent no longer aborts; it builds with the gap recorded.
+
+        Mirrors the reported Marvell 88SE9230 (ranges=none, disable-sup=true) on
+        a non-100t board, where no qualified DRP path exists.
+        """
+        import json as _json
+        import logging as _logging
+
+        src_dir = tmp_path / "src"
+        src_dir.mkdir()
+        from tests.test_fifo_donor_patcher import ENIGMAX1_FIFO  # noqa: PLC0415
+
+        (src_dir / "pcileech_fifo.sv").write_text(ENIGMAX1_FIFO)
+        (tmp_path / "vivado_generate_project.tcl").write_text(_FAKE_GENERATE_PROJECT)
+
+        builder = self._make_builder(tmp_path)
+        # Default config: strict_cpl_timeout_fidelity unset -> warn and proceed.
+        result = {
+            "template_context": {
+                "bar_config": {"bars": [{"index": 0, "size": 4096, "is_memory": True}]},
+                "device_config": {
+                    "class_code": 0x010601,
+                    "vendor_id_int": 0x1B4B,
+                    "device_id_int": 0x9230,
+                    "subsystem_vendor_id_int": 0x1B4B,
+                    "subsystem_device_id_int": 0x9230,
+                    "revision_id_int": 0x11,
+                    "cpl_timeout_ranges": "none",
+                    "cpl_timeout_disable_sup": True,
+                },
+            },
+            "msix_data": {"is_valid": False},
+        }
+
+        with caplog.at_level(_logging.WARNING):
+            builder._patch_fifo_with_donor_ids(result)  # must not raise
+
+        override_text = (tmp_path / "pcileech_donor_ip_overrides.tcl").read_text()
+        assert "CONFIG.Device_ID 9230" in override_text  # identity still wired
+        assert "Cpl_Timeout" not in override_text  # unrepresentable, skipped
+
+        report_path = tmp_path / "cpl_timeout_fidelity_report.json"
+        assert report_path.is_file()
+        report = _json.loads(report_path.read_text())
+        caps = {g["capability"] for g in report["gaps"]}
+        assert caps == {
+            "DevCap2.CompletionTimeoutRangesSupported",
+            "DevCap2.CompletionTimeoutDisableSupported",
+        }
+        assert any("fidelity gap" in rec.message.lower() for rec in caplog.records)
+
+    def test_strict_mode_aborts_and_writes_no_report(self, tmp_path, caplog):
+        """--strict-cpl-timeout-fidelity restores the hard abort and does not
+        write a fidelity report (the gap was not accepted)."""
+        src_dir = tmp_path / "src"
+        src_dir.mkdir()
+        from tests.test_fifo_donor_patcher import ENIGMAX1_FIFO  # noqa: PLC0415
+
+        (src_dir / "pcileech_fifo.sv").write_text(ENIGMAX1_FIFO)
+        (tmp_path / "vivado_generate_project.tcl").write_text(_FAKE_GENERATE_PROJECT)
+
+        builder = self._make_builder(tmp_path)
+        builder.config.strict_cpl_timeout_fidelity = True
+        result = {
+            "template_context": {
+                "bar_config": {"bars": [{"index": 0, "size": 4096, "is_memory": True}]},
+                "device_config": {
+                    "class_code": 0x010601,
+                    "vendor_id_int": 0x1B4B,
+                    "device_id_int": 0x9230,
+                    "subsystem_vendor_id_int": 0x1B4B,
+                    "subsystem_device_id_int": 0x9230,
+                    "revision_id_int": 0x11,
+                    "cpl_timeout_ranges": "none",
+                    "cpl_timeout_disable_sup": True,
+                },
+            },
+            "msix_data": {"is_valid": False},
+        }
+
+        with pytest.raises(ValueError):
+            builder._patch_fifo_with_donor_ids(result)
+        assert not (tmp_path / "cpl_timeout_fidelity_report.json").exists()
+
+    def test_warn_relaxed_banner_repeats_before_vivado(self, tmp_path, caplog):
+        """Gaps recorded in Stage 2 re-warn as a banner at Vivado hand-off, so
+        the relaxation is visible right before the long synthesis."""
+        import logging as _logging  # noqa: PLC0415
+
+        src_dir = tmp_path / "src"
+        src_dir.mkdir()
+        from tests.test_fifo_donor_patcher import ENIGMAX1_FIFO  # noqa: PLC0415
+
+        (src_dir / "pcileech_fifo.sv").write_text(ENIGMAX1_FIFO)
+        (tmp_path / "vivado_generate_project.tcl").write_text(_FAKE_GENERATE_PROJECT)
+
+        builder = self._make_builder(tmp_path)
+        result = {
+            "template_context": {
+                "bar_config": {"bars": [{"index": 0, "size": 4096, "is_memory": True}]},
+                "device_config": {
+                    "class_code": 0x010601,
+                    "vendor_id_int": 0x1B4B,
+                    "device_id_int": 0x9230,
+                    "subsystem_vendor_id_int": 0x1B4B,
+                    "subsystem_device_id_int": 0x9230,
+                    "revision_id_int": 0x11,
+                    "cpl_timeout_ranges": "none",
+                    "cpl_timeout_disable_sup": True,
+                },
+            },
+            "msix_data": {"is_valid": False},
+        }
+        builder._patch_fifo_with_donor_ids(result)
+        assert builder._cpl_timeout_fidelity_gaps  # recorded for the banner
+
+        with caplog.at_level(_logging.WARNING):
+            builder._warn_relaxed_cpl_timeout_fidelity()
+        assert any(
+            "relaxed completion-timeout fidelity" in rec.message.lower()
+            for rec in caplog.records
+        )
+
+    def test_warn_relaxed_banner_silent_without_gaps(self, caplog):
+        """No gaps recorded -> no banner (e.g. a fully representable donor or a
+        builder that never staged an override)."""
+        import logging as _logging  # noqa: PLC0415
+
+        builder = self._make_builder("/tmp")
+        with caplog.at_level(_logging.WARNING):
+            builder._warn_relaxed_cpl_timeout_fidelity()
+        assert not any(
+            "relaxed completion-timeout fidelity" in rec.message.lower()
+            for rec in caplog.records
+        )

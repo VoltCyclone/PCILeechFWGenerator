@@ -415,6 +415,10 @@ class BuildConfiguration:
     # Opt-out: serve generic writable RAM when the served BAR has no model.
     writable_bar_fallback: bool = False
     strict_bar_fidelity: bool = False
+    # Opt-in: restore the hard abort when a donor completion-timeout capability
+    # (DevCap2 ranges / Disable Supported) cannot be represented on this board's
+    # IP. Default False: warn and build, recording the gap.
+    strict_cpl_timeout_fidelity: bool = False
     # Legacy FT601 PHY (FT601_PHY_MMCM=0) on boards that default to the MMCM one.
     ft601_legacy_phy: bool = False
     disable_vfio: bool = False
@@ -982,6 +986,9 @@ class ConfigurationManager:
             enable_error_injection=getattr(args, "enable_error_injection", False),
             writable_bar_fallback=getattr(args, "writable_bar_fallback", False),
             strict_bar_fidelity=getattr(args, "strict_bar_fidelity", False),
+            strict_cpl_timeout_fidelity=getattr(
+                args, "strict_cpl_timeout_fidelity", False
+            ),
             ft601_legacy_phy=getattr(args, "ft601_legacy_phy", False),
             disable_vfio=disable_vfio,
             enable_mmio_learning=enable_mmio_learning,
@@ -1244,6 +1251,10 @@ class FirmwareBuilder:
 
         self._init_components()
         self._device_config: Optional[DeviceConfiguration] = None
+        # Completion-timeout fidelity gaps found while staging the PCIe IP
+        # override (non-strict mode). Recorded here so run_vivado() can repeat
+        # the warning as a banner right before the long synthesis.
+        self._cpl_timeout_fidelity_gaps: List[Dict[str, Any]] = []
 
     def _load_local_capture(self, config: BuildConfiguration) -> None:
         """Render a local build from its Stage 1 capture.
@@ -1566,8 +1577,37 @@ class FirmwareBuilder:
             prefix="FILEMGR",
         )
 
+    def _warn_relaxed_cpl_timeout_fidelity(self) -> None:
+        """Re-warn about relaxed completion-timeout fidelity before synthesis.
+
+        The gaps were already detailed and written to
+        ``cpl_timeout_fidelity_report.json`` during Stage 2 staging, but that
+        warning is easy to lose in the staging log. Repeat it as a short banner
+        here, right before the long Vivado build, so the user sees up front that
+        this bitstream is a deliberate, recorded fidelity relaxation (and how to
+        turn it into a hard abort) rather than discovering it afterwards.
+        """
+        gaps = getattr(self, "_cpl_timeout_fidelity_gaps", None)
+        if not gaps:
+            return
+        caps = ", ".join(str(g.get("capability")) for g in gaps)
+        log_warning_safe(
+            self.logger,
+            safe_format(
+                "Building with relaxed completion-timeout fidelity: {count} "
+                "donor DevCap2 bit(s) the hard IP cannot represent ({caps}) are "
+                "emitted as the IP default. Host-observable in config space, not "
+                "used by storage-class drivers; see cpl_timeout_fidelity_report."
+                "json. Pass --strict-cpl-timeout-fidelity to abort instead.",
+                count=len(gaps),
+                caps=caps,
+            ),
+            prefix="VIVADO",
+        )
+
     def run_vivado(self) -> None:
         """Hand-off to Vivado in batch mode using VivadoRunner."""
+        self._warn_relaxed_cpl_timeout_fidelity()
         try:
             from .vivado_handling import VivadoRunner, find_vivado_installation
         except ImportError as e:
@@ -2257,7 +2297,13 @@ class FirmwareBuilder:
                 sources=requester_sources,
                 board=self.config.board,
             )
-            override_options: Dict[str, Any] = {"extra": extra_ip_cfg}
+            strict_cpl_timeout = getattr(
+                self.config, "strict_cpl_timeout_fidelity", False
+            )
+            override_options: Dict[str, Any] = {
+                "extra": extra_ip_cfg,
+                "strict_cpl_timeout": strict_cpl_timeout,
+            }
             if requester_policy is not None:
                 override_options["requester_policy"] = requester_policy
             ip_summary = apply_pcie_ip_donor_override(
@@ -2271,6 +2317,13 @@ class FirmwareBuilder:
                 ),
                 prefix="BUILD",
             )
+            # Only in non-strict mode are the gaps actually dropped and the
+            # build allowed to proceed; in strict mode they stay mandatory and
+            # Stage 3 aborts, so reporting them here would misdescribe the run.
+            if not strict_cpl_timeout:
+                self._report_cpl_timeout_fidelity(
+                    ip_summary.get("cpl_timeout_fidelity_gaps", [])
+                )
         except (PcieIpOverrideError, ValueError) as e:
             # The override is the only path by which donor identity and the
             # MSI-X layout reach the hard PCIe IP. Continuing without it would
@@ -2318,6 +2371,62 @@ class FirmwareBuilder:
                 self.logger,
                 safe_format(
                     "XCI donor-ID baseline patch skipped: {err}",
+                    err=str(e),
+                ),
+                prefix="BUILD",
+            )
+
+    def _report_cpl_timeout_fidelity(self, gaps: List[Dict[str, Any]]) -> None:
+        """Warn and record completion-timeout capabilities the IP can't represent.
+
+        Never silent; mirrors the served-BAR fidelity report. These DevCap2 bits
+        govern the device's own requester completion-timeout mechanism; the hard
+        IP owns the actual timeout behavior, so a gap is host-observable in config
+        space (e.g. lspci) but not consumed by storage/AHCI-class function
+        drivers — a clone-fingerprint difference, not a DMA/host functional
+        failure. Only called in the non-strict (warn) path; strict mode leaves
+        these mandatory.
+        """
+        if not gaps:
+            # Clear any prior record so a reused builder never re-warns with a
+            # stale banner for a now-clean donor.
+            self._cpl_timeout_fidelity_gaps = []
+            return
+        # Remember them so run_vivado() can re-warn right before synthesis;
+        # the per-gap detail and the JSON report below are the authoritative
+        # record.
+        self._cpl_timeout_fidelity_gaps = gaps
+        for gap in gaps:
+            log_warning_safe(
+                self.logger,
+                safe_format(
+                    "Completion-timeout fidelity gap: donor {cap} = {donor}, "
+                    "built as {emitted} ({reason}). Host-observable in config "
+                    "space but not used by storage-class drivers; the clone "
+                    "still works. Pass --strict-cpl-timeout-fidelity to abort "
+                    "instead.",
+                    cap=gap.get("capability"),
+                    donor=gap.get("donor"),
+                    emitted=gap.get("emitted"),
+                    reason=gap.get("reason"),
+                ),
+                prefix="BUILD",
+            )
+        try:
+            report = {
+                "board": self.config.board,
+                "generated_at": time.time(),
+                "gaps": gaps,
+            }
+            with open(
+                self.config.output_dir / "cpl_timeout_fidelity_report.json", "w"
+            ) as f:
+                json.dump(report, f, indent=2, default=str)
+        except OSError as e:
+            log_warning_safe(
+                self.logger,
+                safe_format(
+                    "Could not write cpl_timeout_fidelity_report.json: {err}",
                     err=str(e),
                 ),
                 prefix="BUILD",

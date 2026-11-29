@@ -102,6 +102,8 @@ def build_command(bdf: str, config: BuildConfiguration) -> list[str]:
         command.append("--writable-bar-fallback")
     if getattr(config, "strict_bar_fidelity", False):
         command.append("--strict-bar-fidelity")
+    if getattr(config, "strict_cpl_timeout_fidelity", False):
+        command.append("--strict-cpl-timeout-fidelity")
     if getattr(config, "ft601_legacy_phy", False):
         command.append("--ft601-legacy-phy")
     for option, value in (

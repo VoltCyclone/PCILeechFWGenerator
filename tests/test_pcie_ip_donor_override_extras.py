@@ -913,3 +913,62 @@ class TestCoerceBoolHelperBranches:
         )
 
         assert _coerce_bool(invalid) is None
+
+
+class TestCplTimeoutFidelity:
+    """Warn-by-default when the IP can't represent a donor completion-timeout
+    capability (DevCap2 ranges=none / Disable Supported=true without a qualified
+    DRP path). Mirrors --strict-bar-fidelity: opt in to abort."""
+
+    def _cfg(self, **kw):
+        base = dict(class_code=0x010601, bar_aperture_size=4096, bar_index=0)
+        base.update(kw)
+        return DonorPCIeIPConfig(**base)
+
+    def test_gaps_for_none_ranges_and_unqualified_disable(self):
+        cfg = self._cfg(cpl_timeout_ranges="none", cpl_timeout_disable_supported=True)
+        caps = {g["capability"] for g in override.cpl_timeout_fidelity_gaps(cfg, None)}
+        assert caps == {
+            "DevCap2.CompletionTimeoutRangesSupported",
+            "DevCap2.CompletionTimeoutDisableSupported",
+        }
+
+    def test_representable_config_has_no_gaps(self):
+        cfg = self._cfg(cpl_timeout_ranges="AB", cpl_timeout_disable_supported=False)
+        assert override.cpl_timeout_fidelity_gaps(cfg, None) == []
+
+    def test_strict_default_still_raises_on_none(self):
+        cfg = self._cfg(cpl_timeout_ranges="none")
+        with pytest.raises(override.CplTimeoutRangeUnrepresentableError):
+            generate_pcie_ip_override_tcl(_intel_donor(), extra=cfg)
+
+    def test_non_strict_skips_unrepresentable_but_keeps_identity(self):
+        cfg = self._cfg(cpl_timeout_ranges="none", cpl_timeout_disable_supported=True)
+        tcl = generate_pcie_ip_override_tcl(
+            _intel_donor(), extra=cfg, strict_cpl_timeout=False
+        )
+        assert "Cpl_Timeout" not in tcl
+        assert "CONFIG.Device_ID 1533" in tcl
+
+    def test_non_strict_keeps_representable_range_mandatory(self):
+        cfg = self._cfg(cpl_timeout_ranges="AB", cpl_timeout_disable_supported=False)
+        tcl = generate_pcie_ip_override_tcl(
+            _intel_donor(), extra=cfg, strict_cpl_timeout=False
+        )
+        assert "CONFIG.Cpl_Timeout_Range Ranges_A_&_B" in tcl
+        assert "dict set _pcileech_required CONFIG.Cpl_Timeout_Range" in tcl
+
+    def test_malformed_range_still_raises_even_non_strict(self):
+        cfg = self._cfg(cpl_timeout_ranges="ZZ")
+        with pytest.raises(ValueError):
+            generate_pcie_ip_override_tcl(
+                _intel_donor(), extra=cfg, strict_cpl_timeout=False
+            )
+
+    def test_apply_reports_gaps_in_summary(self, tmp_path):
+        cfg = self._cfg(cpl_timeout_ranges="none")
+        summary = override.apply_pcie_ip_donor_override(
+            tmp_path, _intel_donor(), extra=cfg, strict_cpl_timeout=False
+        )
+        caps = [g["capability"] for g in summary["cpl_timeout_fidelity_gaps"]]
+        assert "DevCap2.CompletionTimeoutRangesSupported" in caps

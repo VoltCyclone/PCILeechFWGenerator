@@ -43,7 +43,48 @@ Parent extraction reads donor DevCap2 ranges and Disable Supported directly
 (`src/device_clone/donor_capability_extractor.py`). The override emits
 both properties and treats `CONFIG.Cpl_Timeout_*` as mandatory readback keys
 (`src/vivado_handling/pcie_ip_donor_override.py`). These gates
-stay strict.
+stay strict for every value the 7-series pcie_7x IP can represent.
+
+### Scoped relaxation: unrepresentable completion-timeout bits
+
+Two donor DevCap2 completion-timeout values cannot be represented on the
+7-series IP at all:
+
+* **Ranges Supported = 0000b ("none")** or a reserved encoding — the core has
+  no `Cpl_Timeout_Range` enum for it, and no DRP mechanism writes the ranges
+  field (the reset-held DRP RMW above sets only the Disable Supported bit;
+  "range remains B"). Inherently unrepresentable on this IP.
+* **Disable Supported = true on a board without the qualified reset-held DRP
+  startup controller** — the core ignores the `CONFIG.Cpl_Timeout_Disable_Sup`
+  write (IP_Flow 19-3374). Only the qualified requester path
+  (`requester_qualification.py`, currently `pcileech_100t484_x1` only) makes it
+  behaviorally honest.
+
+These two bits govern the device's own requester completion-timeout mechanism.
+The hard IP owns the actual timeout behavior, and storage/AHCI-class function
+drivers (Windows `storahci`, Linux `ahci`) operate on the AHCI BAR, not these
+DevCap2 fields. A gap is therefore host-observable in config space (e.g.
+`lspci`) but not functionally consumed by the driver — a clone-fingerprint
+difference, not a DMA/host functional failure. One caveat: leaving the IP
+default means the clone may *over*-advertise relative to the donor (a donor
+reporting ranges "none" is cloned as the stock Range_B, and Disable Supported
+may read false where the donor had true); these are host-visible Device Control
+2 control bits, so the gap is slightly more than a pure read-only fingerprint,
+though with negligible impact on real DMA operation. Aborting an
+otherwise-working clone over them was reported as bad UX (Marvell 88SE9230 on
+`pcileech_35t484_x1`).
+
+The build therefore **warns and proceeds by default** for exactly these two
+unrepresentable values: the override is skipped (the IP keeps its default, the
+same value the host reads either way), each gap is logged and recorded in
+`cpl_timeout_fidelity_report.json`, never silently. `--strict-cpl-timeout-fidelity`
+restores the hard abort. Every representable completion-timeout value, and the
+qualified DRP Disable-Supported path, stay on the mandatory-abort path
+unchanged; identity, BAR and MSI-X are never relaxed. This mirrors how
+`--strict-bar-fidelity` scopes the served-BAR relaxation. "No capability
+transform is authorized" is unchanged for every bit the IP *can* represent;
+for these two it cannot, so the honest options are abort (strict) or a loud,
+recorded gap (default) — never a silent transform.
 
 ## Behavior a requester timeout needs
 
