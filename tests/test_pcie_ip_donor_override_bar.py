@@ -7,6 +7,7 @@ size probe sees the donor aperture instead of the Xilinx 4 KB default.
 v1 mirrors a single register BAR, served at its real donor PCI index N (gap C);
 every other BAR index is disabled so the host enumerates exactly one window.
 """
+
 import sys
 from pathlib import Path
 
@@ -16,8 +17,8 @@ project_root = Path(__file__).parent.parent.resolve()
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
-from pcileechfwgenerator.vivado_handling.fifo_donor_patcher import DonorIDs
 from pcileechfwgenerator.device_clone.pcileech_context import BarConfiguration
+from pcileechfwgenerator.vivado_handling.fifo_donor_patcher import DonorIDs
 from pcileechfwgenerator.vivado_handling.pcie_ip_donor_override import (
     DonorPCIeIPConfig,
     _bytes_to_xilinx_scale_size,
@@ -188,6 +189,32 @@ class TestBarApertureEmit:
         with pytest.raises(ValueError):
             generate_pcie_ip_override_tcl(_intel_donor(), extra=extra)
 
+    def test_32bit_bar_at_top_index_omits_nonexistent_64bit_param(self):
+        """A register BAR at the top index must not emit Bar5_64bit."""
+        # The 7-series pcie_7x core exposes Bar0_64bit..Bar4_64bit only; no
+        # board .xci has a Bar5_64bit parameter. Emitting it (a mandatory key)
+        # aborted a 32-bit register BAR served at index 5 with "Cannot find
+        # parameter" (reported on a 1b4b:9230 donor, pcileech_35t484_x1).
+        extra = DonorPCIeIPConfig(
+            bar_aperture_size=4 * 1024,
+            bar_is_memory=True,
+            bar_is_64bit=False,
+            bar_index=5,
+        )
+        tcl = generate_pcie_ip_override_tcl(_intel_donor(), extra=extra)
+        assert "CONFIG.Bar5_Enabled true" in tcl
+        assert "CONFIG.Bar5_64bit" not in tcl
+        # Still mandatory where the parameter exists.
+        assert "CONFIG.Bar5_Size" in tcl
+        # A lower index keeps its 64-bit line.
+        lower = generate_pcie_ip_override_tcl(
+            _intel_donor(),
+            extra=DonorPCIeIPConfig(
+                bar_aperture_size=4 * 1024, bar_is_memory=True, bar_index=4
+            ),
+        )
+        assert "CONFIG.Bar4_64bit false" in lower
+
     def test_index_0_back_compat_enables_bar0_disables_rest(self):
         extra = DonorPCIeIPConfig(
             bar_aperture_size=4 * 1024, bar_is_memory=True, bar_index=0
@@ -246,9 +273,7 @@ class TestBarApertureExtractor:
     def test_sub_4kb_served_memory_bar_is_skipped_not_fatal(self):
         # Defensive: a sub-4KB served BAR must leave the IP default in place,
         # never make the emit raise and break the build.
-        result = {
-            "template_context": {"bar_config": {"bars": [_mem_bar(0, 2048)]}}
-        }
+        result = {"template_context": {"bar_config": {"bars": [_mem_bar(0, 2048)]}}}
         cfg = donor_pcie_ip_config_from_result(result)
         assert cfg.bar_aperture_size is None
         # And the override still renders fine (just no Bar0 block).
