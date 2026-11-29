@@ -8,6 +8,7 @@ with optimal performance by only rendering visible rows.
 from typing import List
 
 from textual.binding import Binding
+from textual.message import Message
 from textual.widgets import DataTable
 
 from ..models.device import PCIDevice
@@ -32,9 +33,24 @@ class VirtualDeviceTable(DataTable):
         Binding("pagedown", "cursor_page_down", "Page Down", show=False),
     ]
 
+    class DeviceHighlighted(Message):
+        """The user moved the cursor onto a device row.
+
+        Unlike DataTable.RowHighlighted this is never sent by a re-render,
+        which clears the table and puts the cursor back on row 0.
+        """
+
+        def __init__(self, table: "VirtualDeviceTable", bdf: str) -> None:
+            super().__init__()
+            self.table = table
+            self.bdf = bdf
+
     def __init__(self, *args, **kwargs):
         """Initialize the virtual device table."""
         super().__init__(*args, **kwargs)
+        # Rows are devices. The default "cell" cursor makes Enter post
+        # CellSelected, which the app never handled, so Enter did nothing.
+        self.cursor_type = "row"
         self.virtual_rows = []  # All device rows
         self.visible_start = 0  # Start index of visible rows
         self.visible_count = 50  # Only render 50 rows at a time
@@ -135,37 +151,63 @@ class VirtualDeviceTable(DataTable):
                 key=getattr(device, "bdf", f"error_{id(device)}"),
             )
 
+    def _announce_cursor(self) -> None:
+        """Tell the app which device the user's cursor is on."""
+        try:
+            row_key = self.coordinate_to_cell_key(self.cursor_coordinate).row_key
+        except Exception:
+            # Empty table or cursor outside the rows: nothing to announce.
+            return
+        bdf = str(getattr(row_key, "value", row_key))
+        if bdf and bdf != "__empty_state__":
+            self.post_message(self.DeviceHighlighted(self, bdf))
+
+    async def _on_click(self, event) -> None:
+        """A click moves the cursor without selecting unless the row was
+        already highlighted; follow it like a cursor key so one click on a
+        donor is enough (a second click still posts RowSelected)."""
+        before = self.cursor_coordinate
+        await super()._on_click(event)
+        if self.cursor_coordinate != before:
+            self._announce_cursor()
+
     def action_cursor_down(self) -> None:
         """Handle down arrow key to navigate down and load more rows if needed."""
         super().action_cursor_down()
         self._check_viewport_change()
+        self._announce_cursor()
 
     def action_cursor_up(self) -> None:
         """Handle up arrow key to navigate up and load previous rows if needed."""
         super().action_cursor_up()
         self._check_viewport_change()
+        self._announce_cursor()
 
     def action_cursor_page_down(self) -> None:
         """Handle page down key to navigate down a page and load more rows if needed."""
         super().action_cursor_page_down()
         # After paging down, we definitely need to update the viewport
         self._update_viewport(self.cursor_row - self.visible_count // 4)
+        self._announce_cursor()
 
     def action_cursor_page_up(self) -> None:
         """Handle page up key to navigate up a page and load previous rows if needed."""
         super().action_cursor_page_up()
         # After paging up, we definitely need to update the viewport
         self._update_viewport(self.cursor_row - self.visible_count // 4)
+        self._announce_cursor()
 
     def action_cursor_home(self) -> None:
         """Handle home key to navigate to the first row."""
         super().action_cursor_home()
         self._update_viewport(0)
+        self._announce_cursor()
 
     def action_cursor_end(self) -> None:
         """Handle end key to navigate to the last row."""
         super().action_cursor_end()
         self._update_viewport(len(self.virtual_rows) - self.visible_count)
+        self._announce_cursor()
 
     def _check_viewport_change(self) -> None:
         """Check if cursor is close to viewport edge and update if necessary."""
@@ -223,7 +265,11 @@ class VirtualDeviceTable(DataTable):
             return
 
         on_screen = absolute_index - self.visible_start
-        if 0 <= on_screen < min(self.visible_count, len(self.virtual_rows) - self.visible_start):
+        if (
+            0
+            <= on_screen
+            < min(self.visible_count, len(self.virtual_rows) - self.visible_start)
+        ):
             target = on_screen
         else:
             # Selected device scrolled out of the new viewport.

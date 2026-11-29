@@ -491,7 +491,9 @@ class PCILeechTUI(App):
                 # Delegate profile loading and state update to coordinator
                 await self.ui_coordinator.load_profile_by_name(result)
         except Exception as e:
-            self.log_notification(f"Failed to open profile manager: {e}", severity="error")
+            self.log_notification(
+                f"Failed to open profile manager: {e}", severity="error"
+            )
 
     async def _open_search_filter(self) -> None:
         """Open the search/filter dialog"""
@@ -501,14 +503,18 @@ class PCILeechTUI(App):
                 # Delegate applying filters to coordinator
                 await self.ui_coordinator.apply_filters(result)
         except Exception as e:
-            self.log_notification(f"Failed to open search dialog: {e}", severity="error")
+            self.log_notification(
+                f"Failed to open search dialog: {e}", severity="error"
+            )
 
     async def _show_device_details(self, device: PCIDevice) -> None:
         """Show detailed device information"""
         try:
             await self.push_screen(DeviceDetailsDialog(device))
         except Exception as e:
-            self.log_notification(f"Failed to show device details: {e}", severity="error")
+            self.log_notification(
+                f"Failed to show device details: {e}", severity="error"
+            )
 
     async def _open_build_logs(self) -> None:
         """Open the build logs dialog"""
@@ -538,9 +544,13 @@ class PCILeechTUI(App):
             with open(backup_path, "w") as f:
                 json.dump(config_data, f, indent=2)
 
-            self.log_notification(f"Configuration backed up to {backup_path}", severity="success")
+            self.log_notification(
+                f"Configuration backed up to {backup_path}", severity="success"
+            )
         except Exception as e:
-            self.log_notification(f"Failed to backup configuration: {e}", severity="error")
+            self.log_notification(
+                f"Failed to backup configuration: {e}", severity="error"
+            )
 
     async def _open_output_directory(self) -> None:
         """Open the output directory"""
@@ -572,9 +582,13 @@ class PCILeechTUI(App):
                         f"Output directory: {output_dir.absolute()}", severity="info"
                     )
             else:
-                self.log_notification("Output directory does not exist yet", severity="warning")
+                self.log_notification(
+                    "Output directory does not exist yet", severity="warning"
+                )
         except Exception as e:
-            self.log_notification(f"Failed to open output directory: {e}", severity="error")
+            self.log_notification(
+                f"Failed to open output directory: {e}", severity="error"
+            )
 
     async def _view_last_build_report(self) -> None:
         """View the last build report"""
@@ -610,7 +624,9 @@ class PCILeechTUI(App):
                 webbrowser.open("https://pcileechfwgenerator.voltcyclone.info")
                 self.log_notification("Opening online documentation", severity="info")
         except Exception as e:
-            self.log_notification(f"Failed to open documentation: {e}", severity="error")
+            self.log_notification(
+                f"Failed to open documentation: {e}", severity="error"
+            )
 
     async def _open_advanced_settings(self) -> None:
         """Open advanced settings"""
@@ -850,7 +866,23 @@ class PCILeechTUI(App):
 
     async def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         """Handle device table row selection"""
-        row_key = event.row_key
+        await self._select_device_row(event.row_key)
+
+    async def on_virtual_device_table_device_highlighted(
+        self, event: VirtualDeviceTable.DeviceHighlighted
+    ) -> None:
+        """Select the device under the cursor, so arrow keys alone enable actions.
+
+        Previously only Enter or a click selected a row: moving the cursor to
+        a donor left Start Build disabled with no hint why. Only the user's
+        cursor moves send this (re-renders don't), and browsing stays quiet:
+        the unsuitable-device warning fires on Enter or a click.
+        """
+        await self._select_device_row(event.bdf, skip_if_current=True, announce=False)
+
+    async def _select_device_row(
+        self, row_key, skip_if_current: bool = False, announce: bool = True
+    ) -> None:
         # RowKey is a wrapper around the str key supplied to add_row(); compare
         # against its .value so we don't depend on Textual's RowKey __eq__.
         key_value = str(getattr(row_key, "value", row_key))
@@ -862,10 +894,21 @@ class PCILeechTUI(App):
                 break
 
         if selected_device:
+            # Table refreshes re-highlight the same row; don't re-announce it.
+            if (
+                skip_if_current
+                and getattr(self.selected_device, "bdf", None) == key_value
+            ):
+                return
             # Update app state first
             self.app_state.set_selected_device(selected_device)
             # Then delegate to UI coordinator
-            await self.ui_coordinator.handle_device_selection(selected_device)
+            if announce:
+                await self.ui_coordinator.handle_device_selection(selected_device)
+            else:
+                await self.ui_coordinator.handle_device_selection(
+                    selected_device, announce=False
+                )
 
     def _on_build_progress(self, progress: BuildProgress) -> None:
         """Handle build progress updates"""
@@ -884,7 +927,9 @@ class PCILeechTUI(App):
                 pass
 
             result = await self.push_screen(
-                ConfigurationDialog("Build Configuration", self.current_config.to_dict())
+                ConfigurationDialog(
+                    "Build Configuration", self.current_config.to_dict()
+                )
             )
             if result is None:
                 return
@@ -892,9 +937,7 @@ class PCILeechTUI(App):
                 config = BuildConfiguration.from_dict(result)
             except Exception as exc:
                 # Surface validation failures; leave the live config intact.
-                self.log_notification(
-                    f"Invalid configuration: {exc}", severity="error"
-                )
+                self.log_notification(f"Invalid configuration: {exc}", severity="error")
                 return
             self.app_state.set_config(config)
             await self.ui_coordinator.handle_configuration_update(config)
@@ -1042,8 +1085,12 @@ class PCILeechTUI(App):
 
         # Update button states based on device selection
         try:
+            from .core.ui_coordinator import unsuitable_reason
+
             start_button = self.query_one("#start-build", Button)
             start_button.disabled = not self.can_start_build
+            # Keep the "why disabled" tooltip in step with the selection.
+            start_button.tooltip = unsuitable_reason(device) if device else None
         except Exception:
             # Widget might not be available yet
             pass
@@ -1142,7 +1189,9 @@ if __name__ == "__main__":
     # Check sudo/root access
     root_status = asyncio.run(check_root_access())
     if not root_status.get("available", False):
-        print("⚠️  Warning: Continuing without root privileges - limited functionality.")
+        print(
+            "⚠️  Warning: Continuing without root privileges - limited functionality."
+        )
 
     # Run the application
     app = PCILeechTUI()

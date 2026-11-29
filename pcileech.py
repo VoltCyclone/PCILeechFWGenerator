@@ -1117,11 +1117,40 @@ def handle_build(args):
             verify_current_device,
         )
 
-        datastore = Path(args.datastore)
+        # Resolve once and show it: a relative default lands wherever the
+        # command runs, and users clearing a capture need the exact folder.
+        datastore = Path(args.datastore).expanduser().resolve()
+        # Every later stage re-reads args.datastore; give them this exact path
+        # (a quoted "~/x" would otherwise be expanded here but not there).
+        args.datastore = str(datastore)
+        log_info_safe(
+            logger,
+            safe_format("Datastore: {path}", path=str(datastore)),
+            prefix="BUILD",
+        )
         device_ctx = datastore / "device_context.json"
         msix_path = datastore / "msix_data.json"
-        # An incomplete capture is an error, never permission to replace data.
-        reused = any(p.exists() or p.is_symlink() for p in (device_ctx, msix_path))
+        learning_path = datastore / "register_learning.json"
+
+        def _present(path: Path) -> bool:
+            return path.exists() or path.is_symlink()
+
+        # device_context.json is linked last and commits a capture. Other
+        # capture files without it mean an interrupted Stage 1: an error,
+        # never a capture to reuse or permission to replace data.
+        reused = _present(device_ctx)
+        if not reused and (_present(msix_path) or _present(learning_path)):
+            log_error_safe(
+                logger,
+                safe_format(
+                    "An earlier Stage 1 was interrupted and left a partial "
+                    "capture in {path}. Delete that directory (or pass a new "
+                    "--datastore) and rerun.",
+                    path=str(datastore),
+                ),
+                prefix="BUILD",
+            )
+            return 1
         if not reused:
             log_info_safe(
                 logger,
@@ -1230,6 +1259,18 @@ def run_host_collect(args):
 
 def _ensure_container_image(runtime: str, logger, tag: str = "pcileech-fwgen") -> bool:
     """Always rebuild the container image to ensure latest code is used."""
+    from pcileechfwgenerator.utils.container_context import (
+        find_container_build_context,
+        missing_container_build_context_message,
+    )
+
+    context = find_container_build_context()
+    if context is None:
+        log_error_safe(
+            logger, missing_container_build_context_message(), prefix="BUILD"
+        )
+        return False
+
     try:
         log_info_safe(
             logger,
@@ -1240,8 +1281,17 @@ def _ensure_container_image(runtime: str, logger, tag: str = "pcileech-fwgen") -
             prefix="BUILD",
         )
         build = subprocess.run(
-            [runtime, "build", "--no-cache", "-t", tag, "-f", "Containerfile", "."],
-            cwd=str(project_root),
+            [
+                runtime,
+                "build",
+                "--no-cache",
+                "-t",
+                tag,
+                "-f",
+                str(context / "Containerfile"),
+                str(context),
+            ],
+            cwd=context,
         )
         return build.returncode == 0
     except subprocess.SubprocessError as e:
@@ -1264,6 +1314,11 @@ def _ensure_container_image(runtime: str, logger, tag: str = "pcileech-fwgen") -
 
 def run_container_templating(args):
     """Stage 2a: launch container with datastore mounted to run templating."""
+    from pcileechfwgenerator.utils.container_context import (
+        find_container_build_context,
+        missing_container_build_context_message,
+    )
+
     logger = get_logger(__name__)
     datastore = Path(getattr(args, "datastore", "pcileech_datastore")).resolve()
     output_dir = build_output_directory(args)
@@ -1273,6 +1328,11 @@ def run_container_templating(args):
     mode = getattr(args, "container_mode", "auto")
     runtime = _detect_container_runtime()
     can_use_container = runtime is not None
+    context = (
+        find_container_build_context()
+        if mode == "container" or (mode == "auto" and can_use_container)
+        else None
+    )
 
     # Log workflow explanation
     log_info_safe(
@@ -1290,11 +1350,24 @@ def run_container_templating(args):
                 prefix="BUILD",
             )
             return 1
+        if context is None:
+            log_error_safe(
+                logger, missing_container_build_context_message(), prefix="BUILD"
+            )
+            return 1
         use_container = True
     elif mode == "local":
         use_container = False
     else:  # mode == "auto"
         if not can_use_container:
+            use_container = False
+        elif context is None:
+            log_info_safe(
+                logger,
+                "Auto mode: no source checkout available for the container build. "
+                "Falling back to local mode.",
+                prefix="BUILD",
+            )
             use_container = False
         else:
             # Both options available - check if interactive (logs decision)

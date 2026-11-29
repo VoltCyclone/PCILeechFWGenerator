@@ -8,15 +8,16 @@ and existing functionality for backwards compatibility only.
 New code should use pcileech.py's unified 3-stage flow instead.
 See tests/test_unified_flow_orchestration.py for the preferred approach.
 """
+
+import os
 import types
 import warnings
-import os
-import pytest
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pcileechfwgenerator.cli.container as container
+import pytest
 from pcileechfwgenerator.cli.container import (
     BuildConfig,
     _build_podman_command,
@@ -129,7 +130,7 @@ def test_image_exists_other_error_bubbles(monkeypatch):
         image_exists("pcileechfwgenerator:latest")
 
 
-def test_build_image_validation_and_success(monkeypatch):
+def test_build_image_validation_and_success(monkeypatch, tmp_path):
     # Invalid name
     with pytest.raises(ConfigurationError):
         build_image("UpperCase", "latest")
@@ -139,16 +140,26 @@ def test_build_image_validation_and_success(monkeypatch):
     # Valid invocation should call subprocess.run
     called = {}
 
-    def fake_run(cmd, check):
+    def fake_run(cmd, check, cwd):
         called["cmd"] = cmd
         called["check"] = check
+        called["cwd"] = cwd
         return 0
 
     monkeypatch.setattr(container, "subprocess", SimpleNamespace(run=fake_run))
+    monkeypatch.setattr(container, "find_container_build_context", lambda: tmp_path)
     build_image("valid-name", "tag-1")
-    assert called["cmd"][0:2] == ["podman", "build"]
-    assert "valid-name:tag-1" in called["cmd"]
+    assert called["cmd"] == [
+        "podman",
+        "build",
+        "-t",
+        "valid-name:tag-1",
+        "-f",
+        str(tmp_path / "Containerfile"),
+        str(tmp_path),
+    ]
     assert called["check"] is True
+    assert called["cwd"] == tmp_path
 
 
 def test_build_podman_command_mounts(monkeypatch, tmp_path: Path):
@@ -234,24 +245,23 @@ def test_run_build_shows_deprecation_warning(monkeypatch):
         bdf="0000:03:00.0",
         board="pcileech_35t325_x1",
     )
-    
+
     # Mock to prevent actual execution
     monkeypatch.setattr(container, "check_podman_available", lambda: False)
     monkeypatch.setattr(os, "environ", {"CI": "1"})  # Non-interactive
-    
+
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")  # Capture all warnings
-        
+
         try:
             container.run_build(cfg)
         except SystemExit:
             pass  # Expected
-        
+
         # Verify deprecation warning was issued
         assert len(w) >= 1
         dep_warnings = [
-            warning for warning in w
-            if issubclass(warning.category, DeprecationWarning)
+            warning for warning in w if issubclass(warning.category, DeprecationWarning)
         ]
         assert any(
             "run_build() is deprecated" in str(warning.message)
@@ -311,7 +321,6 @@ def test_run_build_restores_driver_on_success(monkeypatch, tmp_path: Path):
     # Mock HostDeviceCollector at the import site (within container module)
     # to avoid triggering the problematic MSIXManager import
 
-
     class FakeHostDeviceCollector:
         def __init__(self, bdf, logger):
             pass
@@ -321,9 +330,12 @@ def test_run_build_restores_driver_on_success(monkeypatch, tmp_path: Path):
 
     # Mock the import by patching sys.modules before container tries to import it
     import sys
-    fake_module = types.ModuleType('host_device_collector')
+
+    fake_module = types.ModuleType("host_device_collector")
     fake_module.HostDeviceCollector = FakeHostDeviceCollector
-    monkeypatch.setitem(sys.modules, 'pcileechfwgenerator.cli.host_device_collector', fake_module)
+    monkeypatch.setitem(
+        sys.modules, "pcileechfwgenerator.cli.host_device_collector", fake_module
+    )
 
     # Mock _get_iommu_group
     monkeypatch.setattr(container, "_get_iommu_group", lambda bdf: 12)
@@ -343,13 +355,13 @@ def test_run_build_restores_driver_on_success(monkeypatch, tmp_path: Path):
     def fake_subprocess_run(cmd, **kwargs):
         assert "podman" in cmd[0]
         return SimpleNamespace(returncode=0, stdout="", stderr="")
-    
+
     monkeypatch.setattr(container.subprocess, "run", fake_subprocess_run)
-    
+
     # Run build
     cfg = BuildConfig(bdf="0000:03:00.0", board="pcileech_35t325_x4")
     run_build(cfg)
-    
+
     # Verify driver was queried and restored
     assert calls["get_driver"] == 1
     assert calls["restore"] == 1
@@ -358,7 +370,7 @@ def test_run_build_restores_driver_on_success(monkeypatch, tmp_path: Path):
 def test_run_build_restores_driver_on_failure(monkeypatch, tmp_path: Path):
     """Test that original driver is restored even when container build fails."""
     calls = {"get_driver": 0, "restore": 0}
-    
+
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(container, "check_podman_available", lambda: True)
     monkeypatch.setattr(container, "require_podman", lambda: None)
@@ -383,16 +395,18 @@ def test_run_build_restores_driver_on_failure(monkeypatch, tmp_path: Path):
     # Mock HostDeviceCollector to fail at the import site (within container module)
     # to avoid triggering the problematic MSIXManager import
 
-
     class FakeFailingCollector:
         def __init__(self, bdf, logger):
             raise BuildError("Collection failed")
 
     # Mock the import by patching sys.modules before container tries to import it
     import sys
-    fake_module = types.ModuleType('host_device_collector')
+
+    fake_module = types.ModuleType("host_device_collector")
     fake_module.HostDeviceCollector = FakeFailingCollector
-    monkeypatch.setitem(sys.modules, 'pcileechfwgenerator.cli.host_device_collector', fake_module)
+    monkeypatch.setitem(
+        sys.modules, "pcileechfwgenerator.cli.host_device_collector", fake_module
+    )
 
     # Mock build_image to prevent it from being called
 
@@ -405,15 +419,13 @@ def test_run_build_restores_driver_on_failure(monkeypatch, tmp_path: Path):
     cfg = BuildConfig(bdf="0000:03:00.0", board="pcileech_35t325_x4")
     with pytest.raises(BuildError):
         run_build(cfg)
-    
+
     # Verify driver was still restored in finally block
     assert calls["get_driver"] == 1
     assert calls["restore"] == 1
 
 
-def test_run_build_skips_restore_when_no_original_driver(
-    monkeypatch, tmp_path: Path
-):
+def test_run_build_skips_restore_when_no_original_driver(monkeypatch, tmp_path: Path):
     """Test that restore is skipped when device has no original driver."""
     calls = {"restore": 0}
 
@@ -435,7 +447,6 @@ def test_run_build_skips_restore_when_no_original_driver(
     # Mock HostDeviceCollector at the import site (within container module)
     # to avoid triggering the problematic MSIXManager import
 
-
     class FakeHostDeviceCollector:
         def __init__(self, bdf, logger):
             pass
@@ -445,9 +456,12 @@ def test_run_build_skips_restore_when_no_original_driver(
 
     # Mock the import by patching sys.modules before container tries to import it
     import sys
-    fake_module = types.ModuleType('host_device_collector')
+
+    fake_module = types.ModuleType("host_device_collector")
     fake_module.HostDeviceCollector = FakeHostDeviceCollector
-    monkeypatch.setitem(sys.modules, 'pcileechfwgenerator.cli.host_device_collector', fake_module)
+    monkeypatch.setitem(
+        sys.modules, "pcileechfwgenerator.cli.host_device_collector", fake_module
+    )
 
     # Mock _get_iommu_group
     monkeypatch.setattr(container, "_get_iommu_group", lambda bdf: 12)
@@ -458,6 +472,7 @@ def test_run_build_skips_restore_when_no_original_driver(
         if "/dev/vfio" in p:
             return True
         return False
+
     monkeypatch.setattr("pathlib.Path.exists", fake_path_exists)
 
     # Mock subprocess.run for podman execution
@@ -469,13 +484,13 @@ def test_run_build_skips_restore_when_no_original_driver(
             full = str(cmd)
         assert "podman" in full
         return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
     monkeypatch.setattr(container.subprocess, "run", fake_subprocess_run)
 
     # Run build (should succeed and not attempt restore since no original driver)
     cfg = BuildConfig(bdf="0000:03:00.0", board="pcileech_35t325_x4")
     run_build(cfg)
     assert calls["restore"] == 0
-
 
 
 def test_container_run_build_reports_occupied_destination(monkeypatch, tmp_path: Path):
@@ -486,6 +501,7 @@ def test_container_run_build_reports_occupied_destination(monkeypatch, tmp_path:
         ensure_capture_destination,
         write_snapshot,
     )
+
     from tests.snapshot_helpers import make_config
 
     monkeypatch.chdir(tmp_path)

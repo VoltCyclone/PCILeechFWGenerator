@@ -34,6 +34,10 @@ from ..string_utils import (
     log_warning_safe,
     safe_format,
 )
+from ..utils.container_context import (
+    find_container_build_context,
+    missing_container_build_context_message,
+)
 from .build_constants import (
     DEFAULT_ACTIVE_INTERRUPT_MODE,
     DEFAULT_ACTIVE_INTERRUPT_VECTOR,
@@ -297,7 +301,7 @@ def check_image_staleness(name: str) -> None:
             logger,
             safe_format(
                 "Container image '{img}' is {days} days old. "
-                "If you experience issues, rebuild with: "
+                "If you experience issues, rebuild from a source checkout with: "
                 "podman system prune -a -f && podman build -t {img} -f Containerfile .",
                 img=name,
                 days=age_days,
@@ -323,14 +327,26 @@ def build_image(name: str, tag: str) -> None:
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", tag):
         raise ConfigurationError(f"Invalid container tag: {tag}")
 
+    context = find_container_build_context()
+    if context is None:
+        raise ConfigurationError(missing_container_build_context_message())
+
     log_info_safe(
         logger,
         "Building container image {name}:{tag}",
         name=name,
         tag=tag,
     )
-    cmd = ["podman", "build", "-t", f"{name}:{tag}", "-f", "Containerfile", "."]
-    subprocess.run(cmd, check=True)
+    cmd = [
+        "podman",
+        "build",
+        "-t",
+        f"{name}:{tag}",
+        "-f",
+        str(context / "Containerfile"),
+        str(context),
+    ]
+    subprocess.run(cmd, check=True, cwd=context)
 
 
 def _build_podman_command(
@@ -591,6 +607,9 @@ def run_build(cfg: BuildConfig) -> None:
     # Try container build first
     try:
         require_podman()
+        # Check the rebuild can happen before deleting the working image.
+        if find_container_build_context() is None:
+            raise ConfigurationError(missing_container_build_context_message())
         # Always rebuild container to ensure latest code
         image_name = f"{resolved_image}:{resolved_tag}"
         if image_exists(image_name):

@@ -2,7 +2,7 @@ import json
 from typing import Any, Dict
 
 from textual.app import ComposeResult
-from textual.containers import Container, Horizontal, Vertical
+from textual.containers import Container, Horizontal, VerticalScroll
 from textual.widgets import Button, Checkbox, Input, Static
 
 from ..core.build_contract import UNSUPPORTED_SETTINGS
@@ -35,7 +35,10 @@ class ConfigurationDialog(BaseDialog[dict | None]):
         with Container(id="config-dialog"):
             yield Static(self.title, classes="dialog-title")
 
-            with Vertical(id="config-items"):
+            # Scrolls so every setting stays reachable (mouse wheel, and Tab
+            # scrolls the focused field into view) when the list is taller
+            # than the dialog.
+            with VerticalScroll(id="config-items"):
                 for key, value in self.config.items():
                     label = key
                     if key in UNSUPPORTED_SETTINGS:
@@ -52,7 +55,10 @@ class ConfigurationDialog(BaseDialog[dict | None]):
                             id=_widget_id(key),
                         )
                     else:
-                        yield Input(value="" if value is None else str(value), id=_widget_id(key))
+                        yield Input(
+                            value="" if value is None else str(value),
+                            id=_widget_id(key),
+                        )
 
             with Horizontal(classes="dialog-buttons"):
                 yield Button("Cancel", id="cancel-config", variant="default")

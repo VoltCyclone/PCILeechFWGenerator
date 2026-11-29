@@ -445,7 +445,9 @@ def ensure_capture_destination(directory: Path) -> None:
     for name in (CONTEXT_NAME, MSIX_NAME, LEARNING_NAME):
         path = directory / name
         if path.exists() or path.is_symlink():
-            raise SnapshotError(f"destination already contains {name}")
+            raise SnapshotError(
+                f"destination {str(directory.resolve())!r} already contains {name}"
+            )
 
 
 def write_snapshot(
