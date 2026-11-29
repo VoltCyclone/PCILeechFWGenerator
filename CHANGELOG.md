@@ -7,6 +7,12 @@ from conventional-commit messages by git-cliff.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.20.2] - 2026-11-29
+
+### Bug Fixes
+
+- TUI donor selection, config scrolling, container context, partial captures ([#707](https://github.com/voltcyclone/PCILeechFWGenerator/pull/707)) (572dbd7)
+
 ## [0.20.1] - 2026-11-28
 
 ### Bug Fixes
@@ -22,6 +28,10 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - :arrow_up:(deps): Bump actions/setup-python from 6.3.0 to 7.1.0 ([#700](https://github.com/voltcyclone/PCILeechFWGenerator/pull/700)) (8ae335f)
 - :arrow_up:(deps): Bump actions/labeler from 6.2.0 to 7.0.0 ([#701](https://github.com/voltcyclone/PCILeechFWGenerator/pull/701)) (123f789)
 - :arrow_up:(deps): Bump actions/stale from 10.4.0 to 11.0.0 ([#702](https://github.com/voltcyclone/PCILeechFWGenerator/pull/702)) (066129a)
+
+### Documentation
+
+- Release v0.20.1 *(changelog)* (cce5c83)
 
 ### Maintenance
 
