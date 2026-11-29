@@ -7,11 +7,25 @@ from conventional-commit messages by git-cliff.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.20.3] - 2026-11-29
+
+### Bug Fixes
+
+- Don't emit a Bar5_64bit override that the 7-series IP lacks ([#708](https://github.com/voltcyclone/PCILeechFWGenerator/pull/708)) (632dc2a)
+
+### Features
+
+- Warn instead of abort on unrepresentable completion-timeout bits ([#709](https://github.com/voltcyclone/PCILeechFWGenerator/pull/709)) (19f6396)
+
 ## [0.20.2] - 2026-11-29
 
 ### Bug Fixes
 
 - TUI donor selection, config scrolling, container context, partial captures ([#707](https://github.com/voltcyclone/PCILeechFWGenerator/pull/707)) (572dbd7)
+
+### Documentation
+
+- Release v0.20.2 *(changelog)* (f776cd2)
 
 ## [0.20.1] - 2026-11-28
 
