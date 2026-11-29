@@ -184,6 +184,13 @@ Footer {
     align: center middle;
 }
 
+/* Fill the space between the title and the docked buttons, scrolling the
+   rest. A plain auto-height container clipped long setting lists. */
+#config-items {
+    height: 1fr;
+    overflow-y: auto;
+}
+
 /* Tabbed content styling */
 TabbedContent {
     height: 1fr;

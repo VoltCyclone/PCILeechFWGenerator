@@ -185,7 +185,7 @@ class RepoManager:
                     safe_format(
                         "voltcyclone-fpga not found at {path}.\n"
                         "Container image may be corrupted or out of date.\n"
-                        "Remediation: Rebuild the container image with:\n"
+                        "From a source checkout, rebuild the container image with:\n"
                         "  podman build -t pcileech-fwgen -f Containerfile .",
                         path=SUBMODULE_PATH,
                     )
@@ -205,7 +205,7 @@ class RepoManager:
                     safe_format(
                         "voltcyclone-fpga at {path} is incomplete or corrupted.\n"
                         "Container image may need to be rebuilt.\n"
-                        "Remediation: Rebuild the container image with:\n"
+                        "From a source checkout, rebuild the container image with:\n"
                         "  podman build -t pcileech-fwgen -f Containerfile .",
                         path=SUBMODULE_PATH,
                     )

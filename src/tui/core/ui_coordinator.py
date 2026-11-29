@@ -5,12 +5,42 @@ Coordinates UI operations and business logic for the PCILeech TUI application.
 """
 
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..models.config import BuildConfiguration
 from ..models.device import PCIDevice
 from ..models.progress import BuildProgress
+
+NOT_ROOT_HINT = (
+    "The TUI is not running as root, so the VFIO and IOMMU checks may have "
+    "failed; restart it with sudo -E using the same Python environment"
+)
+
+
+def unsuitable_reason(device: PCIDevice) -> Optional[str]:
+    """Explain why Start Build is disabled for a device, or None if it isn't.
+
+    The device list shows every enumerated device, so a donor can look
+    available while failing the suitability checks; without a reason the
+    disabled button reads as a hang.
+    """
+    if getattr(device, "is_suitable", False):
+        return None
+    issues = [str(i) for i in (getattr(device, "compatibility_issues", None) or [])]
+    # Only these checks read root-only sysfs/VFIO state; a bridge or a device
+    # bound to another driver stays unsuitable as root too.
+    privilege_sensitive = not issues or any(
+        word in issue.lower()
+        for issue in issues
+        for word in ("vfio", "iommu", "accessible")
+    )
+    if not issues:
+        issues = ["the device failed the suitability checks"]
+    if privilege_sensitive and hasattr(os, "geteuid") and os.geteuid() != 0:
+        issues.append(NOT_ROOT_HINT)
+    return "Cannot build from {}: {}".format(device.bdf, "; ".join(issues))
 
 
 class UICoordinator:
@@ -37,12 +67,17 @@ class UICoordinator:
 
     # Device Selection and Management
 
-    async def handle_device_selection(self, device: PCIDevice) -> None:
+    async def handle_device_selection(
+        self, device: PCIDevice, announce: bool = True
+    ) -> None:
         """
         Handle device selection events
 
         Args:
             device: The selected device
+            announce: Log the selection and toast any unsuitability reason.
+                False while the user arrows through the list; the Start
+                Build tooltip still carries the reason.
         """
         # Update app state
         self.app.app_state.set_selected_device(device)
@@ -51,8 +86,19 @@ class UICoordinator:
         # Enable relevant buttons
         self._update_buttons_for_device_selection(device)
 
+        if not announce:
+            return
+
         # Notify user
         self.app.log_notification(f"Selected device: {device.bdf}", severity="info")
+        reason = unsuitable_reason(device)
+        if reason:
+            self.app.log_notification(reason, severity="warning")
+            try:
+                self.app.notify(reason, severity="warning", timeout=10)
+            except Exception:
+                # Toasts are best effort; the notification log has the reason.
+                pass
 
     async def scan_devices(self) -> List[PCIDevice]:
         """
@@ -76,7 +122,9 @@ class UICoordinator:
             if hasattr(self.app, "error_handler"):
                 self.app.error_handler.handle_operation_error("scanning devices", e)
             else:
-                self.app.log_notification(f"Failed to scan devices: {e}", severity="error")
+                self.app.log_notification(
+                    f"Failed to scan devices: {e}", severity="error"
+                )
             return []
 
     def apply_device_filters(self) -> None:
@@ -136,7 +184,10 @@ class UICoordinator:
         """
         try:
             self.app.query_one("#device-details").disabled = False
-            self.app.query_one("#start-build").disabled = not device.is_suitable
+            start = self.app.query_one("#start-build")
+            start.disabled = not device.is_suitable
+            # Hovering the disabled button says why it is disabled.
+            start.tooltip = unsuitable_reason(device)
         except Exception:
             # Ignore if buttons don't exist (e.g., in tests)
             pass
@@ -149,6 +200,12 @@ class UICoordinator:
         """
         if not self.app.selected_device:
             self.app.log_notification("Please select a device first", severity="error")
+            return
+
+        # Ctrl+S reaches here without the (disabled) button: enforce the same gate.
+        reason = unsuitable_reason(self.app.selected_device)
+        if reason:
+            self.app.log_notification(reason, severity="error")
             return
 
         if self.build_orchestrator.is_building():
@@ -171,7 +228,9 @@ class UICoordinator:
             )
 
             if success:
-                self.app.log_notification("Build completed successfully!", severity="success")
+                self.app.log_notification(
+                    "Build completed successfully!", severity="success"
+                )
             else:
                 self.app.log_notification("Build was cancelled", severity="warning")
 
@@ -284,7 +343,9 @@ class UICoordinator:
             )
 
             if not should_continue:
-                self.app.log_notification("Build cancelled by user", severity="information")
+                self.app.log_notification(
+                    "Build cancelled by user", severity="information"
+                )
                 return False
 
         return True
@@ -307,7 +368,9 @@ class UICoordinator:
                 self.config_manager.set_current_config(config)
                 # Update UI displays
                 self._update_config_display()
-                self.app.log_notification(f"Loaded profile: {profile_name}", severity="success")
+                self.app.log_notification(
+                    f"Loaded profile: {profile_name}", severity="success"
+                )
                 return config
             return None
         except Exception as e:
@@ -315,7 +378,9 @@ class UICoordinator:
                 self.app.error_handler.handle_operation_error("loading profile", e)
             else:
                 if hasattr(self.app, "notify"):
-                    self.app.log_notification(f"Failed to load profile: {e}", severity="error")
+                    self.app.log_notification(
+                        f"Failed to load profile: {e}", severity="error"
+                    )
             return None
 
     async def apply_filters(self, filters: Dict[str, Any]) -> None:
@@ -334,7 +399,9 @@ class UICoordinator:
                 self.app.error_handler.handle_operation_error("applying filters", e)
             else:
                 if hasattr(self.app, "notify"):
-                    self.app.log_notification(f"Failed to apply filters: {e}", severity="error")
+                    self.app.log_notification(
+                        f"Failed to apply filters: {e}", severity="error"
+                    )
 
     def get_current_build_log(self) -> List[str]:
         """Return current build log lines via the build orchestrator."""
@@ -424,7 +491,9 @@ class UICoordinator:
                         f"Donor module status: {details}", severity="warning"
                     )
                 else:
-                    self.app.log_notification(f"Donor module status: {details}", severity="error")
+                    self.app.log_notification(
+                        f"Donor module status: {details}", severity="error"
+                    )
 
             return module_status
         except Exception as e:
@@ -487,7 +556,9 @@ class UICoordinator:
             # Save the configuration to the config manager
             self.config_manager.set_current_config(config)
             self._update_config_display()
-            self.app.log_notification("Configuration updated successfully", severity="success")
+            self.app.log_notification(
+                "Configuration updated successfully", severity="success"
+            )
 
     def _update_config_display(self) -> None:
         """Update configuration display in the UI"""
@@ -525,7 +596,9 @@ class UICoordinator:
                 )
             else:
                 print(f"Error updating configuration display: {e}")
-                self.app.log_notification("Error displaying configuration", severity="error")
+                self.app.log_notification(
+                    "Error displaying configuration", severity="error"
+                )
 
     def _update_donor_dump_button(self) -> None:
         """Update the donor dump button text and style based on current state"""
