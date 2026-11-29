@@ -101,3 +101,58 @@ def test_rebuild_keeps_existing_image_without_checkout(monkeypatch, wheel_instal
         container.run_build(cfg)
     # No `podman rmi`: the working image survives a rebuild that can't happen.
     run.assert_not_called()
+
+
+def test_explicit_container_requires_checkout(monkeypatch, tmp_path, wheel_install):
+    monkeypatch.setattr(pcileech, "_detect_container_runtime", lambda: "podman")
+    monkeypatch.setattr(pcileech, "build_output_directory", lambda _: tmp_path / "out")
+    run = Mock()
+    log_error = Mock()
+    monkeypatch.setattr(pcileech, "_run_in_container", run)
+    monkeypatch.setattr(pcileech, "log_error_safe", log_error)
+
+    assert (
+        pcileech.run_container_templating(SimpleNamespace(container_mode="container"))
+        == 1
+    )
+    run.assert_not_called()
+    message = log_error.call_args.args[1]
+    assert "git clone --recurse-submodules" in message
+    assert "PCILEECH_SOURCE_DIR" in message
+    assert "--container-mode local" in message
+
+
+def test_auto_mode_falls_back_to_local(monkeypatch, tmp_path, wheel_install):
+    monkeypatch.setattr(pcileech, "_detect_container_runtime", lambda: "podman")
+    monkeypatch.setattr(pcileech, "build_output_directory", lambda _: tmp_path / "out")
+    choose_mode = Mock()
+    run_local = Mock(return_value=0)
+    monkeypatch.setattr(pcileech, "_choose_container_mode", choose_mode)
+    monkeypatch.setattr(pcileech, "run_local_templating", run_local)
+    args = SimpleNamespace(container_mode="auto")
+
+    assert pcileech.run_container_templating(args) == 0
+    choose_mode.assert_not_called()
+    run_local.assert_called_once_with(args)
+
+
+def test_ensure_container_image_uses_checkout(monkeypatch, tmp_path, wheel_install):
+    checkout = make_checkout(tmp_path / "source checkout")
+    monkeypatch.setenv("PCILEECH_SOURCE_DIR", str(checkout))
+    run = Mock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(pcileech, "subprocess", SimpleNamespace(run=run))
+
+    assert pcileech._ensure_container_image("docker", Mock())
+    run.assert_called_once_with(
+        [
+            "docker",
+            "build",
+            "--no-cache",
+            "-t",
+            "pcileech-fwgen",
+            "-f",
+            str(checkout / "Containerfile"),
+            str(checkout),
+        ],
+        cwd=checkout,
+    )
