@@ -9,9 +9,15 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from ...log_config import get_logger
+from ...string_utils import log_error_safe, log_info_safe, log_warning_safe
 from ..models.config import BuildConfiguration
 from ..models.device import PCIDevice
 from ..models.progress import BuildProgress
+
+logger = get_logger(__name__)
+
+UNSUITABLE_TEMPLATE = "Cannot build from {bdf}: {issues}"
 
 NOT_ROOT_HINT = (
     "The TUI is not running as root, so the VFIO and IOMMU checks may have "
@@ -24,8 +30,17 @@ def unsuitable_reason(device: PCIDevice) -> Optional[str]:
 
     The device list shows every enumerated device, so a donor can look
     available while failing the suitability checks; without a reason the
-    disabled button reads as a hang.
+    disabled button reads as a hang. For on-screen use (tooltip, toast);
+    log lines use ``unsuitable_issues`` with a log_*_safe helper instead.
     """
+    issues = unsuitable_issues(device)
+    if issues is None:
+        return None
+    return UNSUITABLE_TEMPLATE.format(bdf=device.bdf, issues=issues)
+
+
+def unsuitable_issues(device: PCIDevice) -> Optional[str]:
+    """Return why a device is unsuitable, without its identity, or None."""
     if getattr(device, "is_suitable", False):
         return None
     issues = [str(i) for i in (getattr(device, "compatibility_issues", None) or [])]
@@ -40,7 +55,7 @@ def unsuitable_reason(device: PCIDevice) -> Optional[str]:
         issues = ["the device failed the suitability checks"]
     if privilege_sensitive and hasattr(os, "geteuid") and os.geteuid() != 0:
         issues.append(NOT_ROOT_HINT)
-    return "Cannot build from {}: {}".format(device.bdf, "; ".join(issues))
+    return "; ".join(issues)
 
 
 class UICoordinator:
@@ -71,7 +86,7 @@ class UICoordinator:
         self, device: PCIDevice, announce: bool = True
     ) -> None:
         """
-        Handle device selection events
+        Handle device selection events.
 
         Args:
             device: The selected device
@@ -89,15 +104,20 @@ class UICoordinator:
         if not announce:
             return
 
-        # Notify user
-        self.app.log_notification(f"Selected device: {device.bdf}", severity="info")
-        reason = unsuitable_reason(device)
-        if reason:
-            self.app.log_notification(reason, severity="warning")
+        # Donor identity goes to logs only through the safe helpers; the toast
+        # and tooltip carry the full text on screen.
+        log_info_safe(logger, "Selected device: {bdf}", prefix="TUI", bdf=device.bdf)
+        issues = unsuitable_issues(device)
+        if issues:
+            log_warning_safe(
+                logger, UNSUITABLE_TEMPLATE, prefix="TUI", bdf=device.bdf, issues=issues
+            )
             try:
-                self.app.notify(reason, severity="warning", timeout=10)
+                self.app.notify(
+                    unsuitable_reason(device), severity="warning", timeout=10
+                )
             except Exception:
-                # Toasts are best effort; the notification log has the reason.
+                # Toasts are best effort; the tooltip and log keep the reason.
                 pass
 
     async def scan_devices(self) -> List[PCIDevice]:
@@ -203,9 +223,17 @@ class UICoordinator:
             return
 
         # Ctrl+S reaches here without the (disabled) button: enforce the same gate.
-        reason = unsuitable_reason(self.app.selected_device)
-        if reason:
-            self.app.log_notification(reason, severity="error")
+        device = self.app.selected_device
+        issues = unsuitable_issues(device)
+        if issues:
+            log_error_safe(
+                logger, UNSUITABLE_TEMPLATE, prefix="TUI", bdf=device.bdf, issues=issues
+            )
+            try:
+                self.app.notify(unsuitable_reason(device), severity="error", timeout=10)
+            except Exception:
+                # Toasts are best effort; the log keeps the reason.
+                pass
             return
 
         if self.build_orchestrator.is_building():

@@ -60,6 +60,8 @@ def _coordinator():
 @pytest.mark.asyncio
 async def test_unsuitable_selection_explains_disabled_start(monkeypatch):
     monkeypatch.setattr(uc.os, "geteuid", lambda: 0)
+    warn = MagicMock()
+    monkeypatch.setattr(uc, "log_warning_safe", warn)
     coord = _coordinator()
     device = _device(False, ["Device lacks VFIO passthrough support"])
 
@@ -69,10 +71,12 @@ async def test_unsuitable_selection_explains_disabled_start(monkeypatch):
     assert start.disabled is True
     assert "Device lacks VFIO passthrough support" in start.tooltip
     assert coord.app.query_one("#device-details").disabled is False
-    severities = [
-        c.kwargs.get("severity") for c in coord.app.log_notification.call_args_list
-    ]
-    assert "warning" in severities
+    # Donor identity reaches logs only as a safe-helper template argument.
+    warn.assert_called_once()
+    assert warn.call_args.args[1] == uc.UNSUITABLE_TEMPLATE
+    assert warn.call_args.kwargs["bdf"] == device.bdf
+    for call in coord.app.log_notification.call_args_list:
+        assert device.bdf not in str(call)
     coord.app.notify.assert_called_once()
 
 
@@ -166,9 +170,12 @@ async def test_ctrl_s_cannot_start_a_build_for_an_unsuitable_device(monkeypatch)
     coord = _coordinator()
     coord.app.selected_device = _device(False, ["IOMMU is not properly configured"])
     coord.build_orchestrator = MagicMock(start_build=AsyncMock())
+    error = MagicMock()
+    monkeypatch.setattr(uc, "log_error_safe", error)
 
     await coord.handle_build_start()
 
     coord.build_orchestrator.start_build.assert_not_awaited()
-    (message,) = coord.app.log_notification.call_args.args
-    assert "IOMMU is not properly configured" in message
+    assert error.call_args.kwargs["bdf"] == coord.app.selected_device.bdf
+    assert "IOMMU is not properly configured" in error.call_args.kwargs["issues"]
+    assert "IOMMU is not properly configured" in coord.app.notify.call_args.args[0]
