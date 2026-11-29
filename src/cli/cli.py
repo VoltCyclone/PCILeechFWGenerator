@@ -183,6 +183,15 @@ def build_sub(parser: argparse._SubParsersAction):
         help="Reject served memory BARs smaller than 4 KiB instead of rounding up",
     )
     p.add_argument(
+        "--strict-cpl-timeout-fidelity",
+        action="store_true",
+        help=(
+            "Abort when a donor completion-timeout capability (DevCap2 ranges / "
+            "Disable Supported) cannot be represented on this board's IP, instead "
+            "of warning and building with the gap recorded"
+        ),
+    )
+    p.add_argument(
         "--writable-bar-fallback",
         action="store_true",
         help=(
@@ -462,6 +471,9 @@ def main(argv: Optional[List[str]] = None):
             enable_error_injection=getattr(args, "enable_error_injection", False),
             writable_bar_fallback=getattr(args, "writable_bar_fallback", False),
             strict_bar_fidelity=getattr(args, "strict_bar_fidelity", False),
+            strict_cpl_timeout_fidelity=getattr(
+                args, "strict_cpl_timeout_fidelity", False
+            ),
             ft601_legacy_phy=getattr(args, "ft601_legacy_phy", False),
         )
 

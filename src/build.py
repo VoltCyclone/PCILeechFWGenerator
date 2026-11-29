@@ -415,6 +415,10 @@ class BuildConfiguration:
     # Opt-out: serve generic writable RAM when the served BAR has no model.
     writable_bar_fallback: bool = False
     strict_bar_fidelity: bool = False
+    # Opt-in: restore the hard abort when a donor completion-timeout capability
+    # (DevCap2 ranges / Disable Supported) cannot be represented on this board's
+    # IP. Default False: warn and build, recording the gap.
+    strict_cpl_timeout_fidelity: bool = False
     # Legacy FT601 PHY (FT601_PHY_MMCM=0) on boards that default to the MMCM one.
     ft601_legacy_phy: bool = False
     disable_vfio: bool = False
@@ -982,6 +986,9 @@ class ConfigurationManager:
             enable_error_injection=getattr(args, "enable_error_injection", False),
             writable_bar_fallback=getattr(args, "writable_bar_fallback", False),
             strict_bar_fidelity=getattr(args, "strict_bar_fidelity", False),
+            strict_cpl_timeout_fidelity=getattr(
+                args, "strict_cpl_timeout_fidelity", False
+            ),
             ft601_legacy_phy=getattr(args, "ft601_legacy_phy", False),
             disable_vfio=disable_vfio,
             enable_mmio_learning=enable_mmio_learning,
@@ -2257,7 +2264,13 @@ class FirmwareBuilder:
                 sources=requester_sources,
                 board=self.config.board,
             )
-            override_options: Dict[str, Any] = {"extra": extra_ip_cfg}
+            strict_cpl_timeout = getattr(
+                self.config, "strict_cpl_timeout_fidelity", False
+            )
+            override_options: Dict[str, Any] = {
+                "extra": extra_ip_cfg,
+                "strict_cpl_timeout": strict_cpl_timeout,
+            }
             if requester_policy is not None:
                 override_options["requester_policy"] = requester_policy
             ip_summary = apply_pcie_ip_donor_override(
@@ -2271,6 +2284,13 @@ class FirmwareBuilder:
                 ),
                 prefix="BUILD",
             )
+            # Only in non-strict mode are the gaps actually dropped and the
+            # build allowed to proceed; in strict mode they stay mandatory and
+            # Stage 3 aborts, so reporting them here would misdescribe the run.
+            if not strict_cpl_timeout:
+                self._report_cpl_timeout_fidelity(
+                    ip_summary.get("cpl_timeout_fidelity_gaps", [])
+                )
         except (PcieIpOverrideError, ValueError) as e:
             # The override is the only path by which donor identity and the
             # MSI-X layout reach the hard PCIe IP. Continuing without it would
@@ -2318,6 +2338,55 @@ class FirmwareBuilder:
                 self.logger,
                 safe_format(
                     "XCI donor-ID baseline patch skipped: {err}",
+                    err=str(e),
+                ),
+                prefix="BUILD",
+            )
+
+    def _report_cpl_timeout_fidelity(self, gaps: List[Dict[str, Any]]) -> None:
+        """Warn and record completion-timeout capabilities the IP can't represent.
+
+        Never silent; mirrors the served-BAR fidelity report. These DevCap2 bits
+        govern the device's own requester completion-timeout mechanism; the hard
+        IP owns the actual timeout behavior, so a gap is host-observable in config
+        space (e.g. lspci) but not consumed by storage/AHCI-class function
+        drivers — a clone-fingerprint difference, not a DMA/host functional
+        failure. Only called in the non-strict (warn) path; strict mode leaves
+        these mandatory.
+        """
+        if not gaps:
+            return
+        for gap in gaps:
+            log_warning_safe(
+                self.logger,
+                safe_format(
+                    "Completion-timeout fidelity gap: donor {cap} = {donor}, "
+                    "built as {emitted} ({reason}). Host-observable in config "
+                    "space but not used by storage-class drivers; the clone "
+                    "still works. Pass --strict-cpl-timeout-fidelity to abort "
+                    "instead.",
+                    cap=gap.get("capability"),
+                    donor=gap.get("donor"),
+                    emitted=gap.get("emitted"),
+                    reason=gap.get("reason"),
+                ),
+                prefix="BUILD",
+            )
+        try:
+            report = {
+                "board": self.config.board,
+                "generated_at": time.time(),
+                "gaps": gaps,
+            }
+            with open(
+                self.config.output_dir / "cpl_timeout_fidelity_report.json", "w"
+            ) as f:
+                json.dump(report, f, indent=2, default=str)
+        except OSError as e:
+            log_warning_safe(
+                self.logger,
+                safe_format(
+                    "Could not write cpl_timeout_fidelity_report.json: {err}",
                     err=str(e),
                 ),
                 prefix="BUILD",

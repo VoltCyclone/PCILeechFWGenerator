@@ -114,6 +114,7 @@ class BuildConfig:
     enable_error_injection: bool = False
     writable_bar_fallback: bool = False
     strict_bar_fidelity: bool = False
+    strict_cpl_timeout_fidelity: bool = False
     ft601_legacy_phy: bool = False
     # MMIO learning flags
     enable_mmio_learning: bool = True
@@ -191,6 +192,8 @@ class BuildConfig:
             args.append("--writable-bar-fallback")
         if self.strict_bar_fidelity:
             args.append("--strict-bar-fidelity")
+        if self.strict_cpl_timeout_fidelity:
+            args.append("--strict-cpl-timeout-fidelity")
         if self.ft601_legacy_phy:
             args.append("--ft601-legacy-phy")
         return args

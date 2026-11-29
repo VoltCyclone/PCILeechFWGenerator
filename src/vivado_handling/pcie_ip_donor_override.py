@@ -72,6 +72,106 @@ class CplTimeoutRangeUnrepresentableError(ValueError):
     """
 
 
+def _disable_sup_is_drp_qualified(
+    extra: "DonorPCIeIPConfig | None",
+    requester_policy: Optional[RequesterTrackingPolicy],
+) -> bool:
+    """Report whether a qualified DRP path makes Disable Supported=true honest.
+
+    True when a reset-held DRP startup controller faithfully sets Disable
+    Supported=true for this build (the qualified requester path). Only then is
+    an advertised Disable Supported=true behaviorally honest, so only then does
+    it stay a mandatory override rather than an unrepresentable fidelity gap.
+    """
+    return (
+        requester_policy is not None
+        and requester_policy.startup_qualification is not None
+        and bool(requester_policy.cpl_timeout_disable_supported)
+    )
+
+
+def cpl_timeout_fidelity_gaps(
+    extra: "DonorPCIeIPConfig | None",
+    requester_policy: Optional[RequesterTrackingPolicy],
+) -> "list[dict]":
+    """Donor completion-timeout capabilities this board's IP cannot represent.
+
+    Two DevCap2 bits can be unrepresentable on the 7-series pcie_7x hard IP:
+
+    * Completion Timeout Ranges Supported = 0000b ("none") or a reserved
+      encoding — the core has no ``Cpl_Timeout_Range`` enum for it, and no DRP
+      mechanism writes the ranges field, so it is inherently unrepresentable.
+    * Completion Timeout Disable Supported = true — the core ignores the CONFIG
+      write (IP_Flow 19-3374); only the qualified reset-held DRP startup
+      controller makes it true, and that is available for one board. Without it
+      the bit is unrepresentable on this build.
+
+    Each gap names the donor value, the value the host will actually read, and
+    whether a faithful fix exists. These bits are advisory to the PCI core and
+    not read by function-class drivers, so a gap is a clone-fingerprint
+    difference, not a functional failure. Identity, BAR and MSI-X are never
+    treated as fidelity gaps; they stay on the mandatory-abort path.
+    """
+    if extra is None:
+        return []
+    gaps: "list[dict]" = []
+    if extra.cpl_timeout_ranges is not None:
+        try:
+            cpl_timeout_range_enum(extra.cpl_timeout_ranges)
+        except CplTimeoutRangeUnrepresentableError as exc:
+            gaps.append(
+                {
+                    "capability": "DevCap2.CompletionTimeoutRangesSupported",
+                    "donor": extra.cpl_timeout_ranges,
+                    "emitted": "ip-default",
+                    "reason": str(exc),
+                    "faithful_fix": None,
+                }
+            )
+        except ValueError:
+            # Malformed token is a bug, not a fidelity gap; let the emitter raise.
+            pass
+    if extra.cpl_timeout_disable_supported and not _disable_sup_is_drp_qualified(
+        extra, requester_policy
+    ):
+        gaps.append(
+            {
+                "capability": "DevCap2.CompletionTimeoutDisableSupported",
+                "donor": True,
+                "emitted": False,
+                "reason": (
+                    "the core ignores the Cpl_Timeout_Disable_Sup write "
+                    "(IP_Flow 19-3374) and no qualified reset-held DRP startup "
+                    "controller is available for this board"
+                ),
+                "faithful_fix": "a qualified requester DRP startup path for this board",
+            }
+        )
+    return gaps
+
+
+def _strip_unrepresentable_cpl_timeout(
+    extra: "DonorPCIeIPConfig | None",
+    requester_policy: Optional[RequesterTrackingPolicy],
+) -> "DonorPCIeIPConfig | None":
+    """Drop only the completion-timeout overrides this board cannot represent.
+
+    Clearing them leaves the IP default, so the build proceeds with a logged
+    fidelity gap instead of aborting. Only the unrepresentable fields are
+    cleared; a representable range the core should honor stays mandatory, and
+    the qualified DRP Disable-Supported path is untouched.
+    """
+    if extra is None:
+        return None
+    changes: "dict" = {}
+    for gap in cpl_timeout_fidelity_gaps(extra, requester_policy):
+        if gap["capability"].endswith("RangesSupported"):
+            changes["cpl_timeout_ranges"] = None
+        elif gap["capability"].endswith("DisableSupported"):
+            changes["cpl_timeout_disable_supported"] = None
+    return replace(extra, **changes) if changes else extra
+
+
 @dataclass(frozen=True)
 class DonorPCIeIPConfig:
     """Optional donor PCIe IP CONFIG values beyond the five identification IDs.
@@ -139,6 +239,7 @@ def generate_pcie_ip_override_tcl(
     ip_name: str = "pcie_7x_0",
     extra: "DonorPCIeIPConfig | None" = None,
     requester_policy: Optional[RequesterTrackingPolicy] = None,
+    strict_cpl_timeout: bool = True,
 ) -> str:
     """Render the donor-ID CONFIG override as a Vivado TCL string.
 
@@ -169,6 +270,16 @@ def generate_pcie_ip_override_tcl(
     # placeholder-donor-ID anti-pattern the project forbids, so a failure here
     # must abort the build rather than warn — the rest of the fields may be
     # skipped (see below), but identity never silently falls back.
+    #
+    # Completion-timeout fidelity: when strict_cpl_timeout is False (the build
+    # default), drop the two DevCap2 completion-timeout overrides this board's
+    # IP provably cannot represent (ranges=none/reserved; Disable Supported=true
+    # without a qualified DRP path) so the build proceeds with a logged gap
+    # instead of aborting. In strict mode nothing is dropped and the emitter
+    # raises / the readback aborts exactly as before. Only these two
+    # driver-invisible bits relax; identity, BAR and MSI-X stay mandatory.
+    if not strict_cpl_timeout:
+        extra = _strip_unrepresentable_cpl_timeout(extra, requester_policy)
     id_lines: list[str] = [
         f"CONFIG.Vendor_ID {donor.vendor_id:04X}",
         f"CONFIG.Device_ID {donor.device_id:04X}",
@@ -749,18 +860,30 @@ def apply_pcie_ip_donor_override(
     ip_name: str = "pcie_7x_0",
     extra: "DonorPCIeIPConfig | None" = None,
     requester_policy: Optional[RequesterTrackingPolicy] = None,
+    strict_cpl_timeout: bool = True,
 ) -> dict:
     """Write the override TCL into the Stage 2 output.
 
-    Returns a summary dict with ``override_path``, the emitted override TCL.
+    Returns a summary dict with ``override_path`` (the emitted override TCL) and
+    ``cpl_timeout_fidelity_gaps`` (donor completion-timeout bits this board's IP
+    cannot represent). When ``strict_cpl_timeout`` is False the gaps are dropped
+    from the override and reported; when True they abort the build as before, so
+    the list is advisory only.
     """
     override_path = Path(staging_dir) / _OVERRIDE_FILENAME
     override_path.write_text(
         generate_pcie_ip_override_tcl(
-            donor, ip_name=ip_name, extra=extra, requester_policy=requester_policy
+            donor,
+            ip_name=ip_name,
+            extra=extra,
+            requester_policy=requester_policy,
+            strict_cpl_timeout=strict_cpl_timeout,
         )
     )
-    return {"override_path": override_path}
+    return {
+        "override_path": override_path,
+        "cpl_timeout_fidelity_gaps": cpl_timeout_fidelity_gaps(extra, requester_policy),
+    }
 
 
 def _coerce_bool(value) -> Optional[bool]:
