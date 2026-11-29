@@ -1251,6 +1251,10 @@ class FirmwareBuilder:
 
         self._init_components()
         self._device_config: Optional[DeviceConfiguration] = None
+        # Completion-timeout fidelity gaps found while staging the PCIe IP
+        # override (non-strict mode). Recorded here so run_vivado() can repeat
+        # the warning as a banner right before the long synthesis.
+        self._cpl_timeout_fidelity_gaps: List[Dict[str, Any]] = []
 
     def _load_local_capture(self, config: BuildConfiguration) -> None:
         """Render a local build from its Stage 1 capture.
@@ -1573,8 +1577,37 @@ class FirmwareBuilder:
             prefix="FILEMGR",
         )
 
+    def _warn_relaxed_cpl_timeout_fidelity(self) -> None:
+        """Re-warn about relaxed completion-timeout fidelity before synthesis.
+
+        The gaps were already detailed and written to
+        ``cpl_timeout_fidelity_report.json`` during Stage 2 staging, but that
+        warning is easy to lose in the staging log. Repeat it as a short banner
+        here, right before the long Vivado build, so the user sees up front that
+        this bitstream is a deliberate, recorded fidelity relaxation (and how to
+        turn it into a hard abort) rather than discovering it afterwards.
+        """
+        gaps = getattr(self, "_cpl_timeout_fidelity_gaps", None)
+        if not gaps:
+            return
+        caps = ", ".join(str(g.get("capability")) for g in gaps)
+        log_warning_safe(
+            self.logger,
+            safe_format(
+                "Building with relaxed completion-timeout fidelity: {count} "
+                "donor DevCap2 bit(s) the hard IP cannot represent ({caps}) are "
+                "emitted as the IP default. Host-observable in config space, not "
+                "used by storage-class drivers; see cpl_timeout_fidelity_report."
+                "json. Pass --strict-cpl-timeout-fidelity to abort instead.",
+                count=len(gaps),
+                caps=caps,
+            ),
+            prefix="VIVADO",
+        )
+
     def run_vivado(self) -> None:
         """Hand-off to Vivado in batch mode using VivadoRunner."""
+        self._warn_relaxed_cpl_timeout_fidelity()
         try:
             from .vivado_handling import VivadoRunner, find_vivado_installation
         except ImportError as e:
@@ -2356,6 +2389,10 @@ class FirmwareBuilder:
         """
         if not gaps:
             return
+        # Remember them so run_vivado() can re-warn right before synthesis;
+        # the per-gap detail and the JSON report below are the authoritative
+        # record.
+        self._cpl_timeout_fidelity_gaps = gaps
         for gap in gaps:
             log_warning_safe(
                 self.logger,
