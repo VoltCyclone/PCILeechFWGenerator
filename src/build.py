@@ -2388,6 +2388,9 @@ class FirmwareBuilder:
         these mandatory.
         """
         if not gaps:
+            # Clear any prior record so a reused builder never re-warns with a
+            # stale banner for a now-clean donor.
+            self._cpl_timeout_fidelity_gaps = []
             return
         # Remember them so run_vivado() can re-warn right before synthesis;
         # the per-gap detail and the JSON report below are the authoritative
