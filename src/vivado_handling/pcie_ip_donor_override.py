@@ -730,11 +730,22 @@ def _format_bar_aperture_lines(extra: "DonorPCIeIPConfig") -> list[str]:
     lines = [
         f"CONFIG.Bar{n}_Enabled true",
         f"CONFIG.Bar{n}_Type {'Memory' if is_memory else 'IO'}",
-        f"CONFIG.Bar{n}_64bit {_tcl_bool(is_64bit)}",
-        f"CONFIG.Bar{n}_Prefetchable {_tcl_bool(prefetchable)}",
-        f"CONFIG.Bar{n}_Scale {scale}",
-        f"CONFIG.Bar{n}_Size {multiplier}",
     ]
+    # The top BAR can never be a 64-bit lower half (its partner would be BAR6 /
+    # Expansion ROM), so the 7-series pcie_7x core exposes Bar0_64bit..Bar4_64bit
+    # only — there is no Bar5_64bit parameter in any board .xci. Emitting it (a
+    # mandatory key) aborts a 32-bit BAR served at index 5 with "Cannot find
+    # parameter". A 64-bit request at this index already raised above, so the
+    # omitted value is always the no-op false.
+    if n < _NUM_STANDARD_BARS - 1:
+        lines.append(f"CONFIG.Bar{n}_64bit {_tcl_bool(is_64bit)}")
+    lines.extend(
+        [
+            f"CONFIG.Bar{n}_Prefetchable {_tcl_bool(prefetchable)}",
+            f"CONFIG.Bar{n}_Scale {scale}",
+            f"CONFIG.Bar{n}_Size {multiplier}",
+        ]
+    )
     # Disable every other standard BAR (incl. the 64-bit partner at N+1).
     lines.extend(
         f"CONFIG.Bar{k}_Enabled false" for k in range(_NUM_STANDARD_BARS) if k != n
