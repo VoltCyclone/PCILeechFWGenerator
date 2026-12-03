@@ -184,6 +184,33 @@ def test_build_podman_command_mounts(monkeypatch, tmp_path: Path):
     assert any(m.startswith("/sys/kernel/debug:/sys/kernel/debug") for m in mounts)
 
 
+def test_build_podman_command_forwards_placeholder_escape_hatch(monkeypatch, tmp_path):
+    # When the host sets PCILEECH_ALLOW_PLACEHOLDER_IDS=1, the deprecated launcher
+    # must forward it so the in-container placeholder-ID gate honours it too.
+    cfg = BuildConfig(bdf="0000:03:00.0", board="pcileech_35t325_x4")
+    monkeypatch.setenv("PCILEECH_ALLOW_PLACEHOLDER_IDS", "1")
+    cmd = _build_podman_command(cfg, "/dev/vfio/12", tmp_path)
+    env_vals = [cmd[i + 1] for i, v in enumerate(cmd) if v == "-e"]
+    assert "PCILEECH_ALLOW_PLACEHOLDER_IDS=1" in env_vals
+
+
+def test_build_podman_command_omits_escape_hatch_when_unset(monkeypatch, tmp_path):
+    cfg = BuildConfig(bdf="0000:03:00.0", board="pcileech_35t325_x4")
+    monkeypatch.delenv("PCILEECH_ALLOW_PLACEHOLDER_IDS", raising=False)
+    cmd = _build_podman_command(cfg, "/dev/vfio/12", tmp_path)
+    env_vals = [cmd[i + 1] for i, v in enumerate(cmd) if v == "-e"]
+    assert not any(v.startswith("PCILEECH_ALLOW_PLACEHOLDER_IDS") for v in env_vals)
+
+
+def test_build_podman_command_ignores_non_one_escape_hatch(monkeypatch, tmp_path):
+    # Only the exact value "1" forwards; anything else is treated as unset.
+    cfg = BuildConfig(bdf="0000:03:00.0", board="pcileech_35t325_x4")
+    monkeypatch.setenv("PCILEECH_ALLOW_PLACEHOLDER_IDS", "0")
+    cmd = _build_podman_command(cfg, "/dev/vfio/12", tmp_path)
+    env_vals = [cmd[i + 1] for i, v in enumerate(cmd) if v == "-e"]
+    assert not any(v.startswith("PCILEECH_ALLOW_PLACEHOLDER_IDS") for v in env_vals)
+
+
 def test_prompt_user_for_local_build_non_interactive(monkeypatch):
     monkeypatch.setenv("CI", "1")
     assert prompt_user_for_local_build() is False

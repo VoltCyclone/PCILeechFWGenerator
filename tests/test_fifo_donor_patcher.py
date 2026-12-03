@@ -506,7 +506,6 @@ class TestDonorIdsFromTemplateContext:
             (0x8086, 0x1234),  # generic fallback
             (0x8086, 0x1533),  # synthetic I210
             (0x8086, 0x2522),  # synthetic NVMe
-            (0x10EC, 0x8168),  # tcl/j2 default RTL8168
             (0x10DE, 0x2204),  # synthetic GPU
             (0x10EE, 0x0666),  # Xilinx FIFO default
             (0x10EE, 0x0007),  # Xilinx FIFO default
@@ -515,6 +514,23 @@ class TestDonorIdsFromTemplateContext:
     def test_rejects_all_known_placeholders(self, vid, did):
         ctx = {"device_config": {"vendor_id_int": vid, "device_id_int": did}}
         assert donor_ids_from_template_context(ctx) is None
+
+    def test_real_rtl8168_accepted_without_escape_hatch(self, monkeypatch):
+        # Regression: a genuine Realtek RTL8168 (0x10EC:0x8168) is a common donor
+        # and must build without PCILEECH_ALLOW_PLACEHOLDER_IDS. It used to be
+        # blocklisted because tcl_builder fabricated the same pair as a default.
+        monkeypatch.delenv("PCILEECH_ALLOW_PLACEHOLDER_IDS", raising=False)
+        ctx = {
+            "device_config": {
+                "vendor_id_int": 0x10EC,
+                "device_id_int": 0x8168,
+                "subsystem_vendor_id_int": 0x10EC,
+                "subsystem_device_id_int": 0x0123,
+                "revision_id_int": 0x15,
+            }
+        }
+        donor = donor_ids_from_template_context(ctx)
+        assert donor == DonorIDs(0x10EC, 0x8168, 0x10EC, 0x0123, 0x15)
 
     def test_placeholder_allowed_with_env_escape_hatch(self, monkeypatch):
         # The escape hatch lets a genuine device whose real IDs collide with the

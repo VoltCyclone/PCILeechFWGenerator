@@ -42,16 +42,26 @@ DEVICE_ID_FALLBACK = 0x0000  # Fallback when device ID is missing
 #
 # NOTE: only synthetic *pairs* are listed. The bare vendor IDs 0x8086 / 0x10EC /
 # 0x10DE are legitimate real vendors; a real device must never be rejected just
-# for its vendor. Some pairs below (Intel I210 0x8086:0x1533, Realtek
-# 0x10EC:0x8168, NVIDIA 0x10DE:0x2204) ARE real device IDs that the codebase also
-# uses as fabricated defaults; cloning a genuine such device requires the
-# PCILEECH_ALLOW_PLACEHOLDER_IDS escape hatch (see is_placeholder_donor_id).
+# for its vendor.
+#
+# A pair must only be listed here if NO code path can carry a *genuine* donor's
+# real identity through this gate as that pair. The Realtek RTL8168 (0x10EC:0x8168)
+# is a very common real donor card; it used to be listed because tcl_builder's
+# permissive fallback fabricated exactly 0x10EC:0x8168, which made a real RTL8168
+# indistinguishable from the default. That fallback is now a synthetic pair
+# (0x8086:0x1234, below), so the real RTL8168 is no longer blocklisted and clones
+# without an escape hatch.
+#
+# KNOWN REMAINING COLLISIONS: the synthetic Intel I210 (0x8086:0x1533) and NVIDIA
+# (0x10DE:0x2204) defaults are also real device IDs. Cloning a genuine such device
+# still requires the PCILEECH_ALLOW_PLACEHOLDER_IDS escape hatch (see
+# is_placeholder_donor_id). The same fallback-de-collision fix should be applied
+# to those before they are removed from this set.
 KNOWN_PLACEHOLDER_IDS: Final[frozenset] = frozenset(
     {
-        (int(VENDOR_ID_INTEL), DEVICE_ID_GENERIC),  # 0x8086:0x1234
+        (int(VENDOR_ID_INTEL), DEVICE_ID_GENERIC),  # 0x8086:0x1234 (tcl default)
         (int(VENDOR_ID_INTEL), DEVICE_ID_INTEL_ETH),  # 0x8086:0x1533 (synthetic I210)
         (int(VENDOR_ID_INTEL), DEVICE_ID_INTEL_NVME),  # 0x8086:0x2522 (synthetic NVMe)
-        (int(VENDOR_ID_REALTEK), 0x8168),  # 0x10EC:0x8168 (tcl/j2 default RTL8168)
         (int(VENDOR_ID_NVIDIA), DEVICE_ID_NVIDIA_GPU),  # 0x10DE:0x2204 (synthetic GPU)
         (0x10EE, 0x0666),  # Xilinx FIFO default
         (0x10EE, 0x0007),  # Xilinx FIFO default

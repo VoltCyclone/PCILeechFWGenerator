@@ -379,6 +379,12 @@ def _build_podman_command(
     # Signal container to use host-collected context and avoid VFIO/sysfs operations
     cmd.extend(["-e", "PCILEECH_HOST_CONTEXT_ONLY=1"])
 
+    # The container renders from the host-collected capture, so it must honour the
+    # same placeholder-ID escape hatch as the host. Without this, setting
+    # PCILEECH_ALLOW_PLACEHOLDER_IDS=1 on the host had no effect on container builds.
+    if os.environ.get("PCILEECH_ALLOW_PLACEHOLDER_IDS") == "1":
+        cmd.extend(["-e", "PCILEECH_ALLOW_PLACEHOLDER_IDS=1"])
+
     # Mount kernel headers if present (Linux). On macOS this path won't exist.
     if kernel_headers and Path(kernel_headers).exists():
         cmd.extend(["-v", f"{kernel_headers}:/kernel-headers:ro"])

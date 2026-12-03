@@ -37,8 +37,14 @@ from pcileechfwgenerator.string_utils import (
 _logger = logging.getLogger(__name__)
 
 # Constants
-DEFAULT_VENDOR_ID = 0x10EC  # Realtek
-DEFAULT_DEVICE_ID = 0x8168  # RTL8168
+# Permissive (non-strict) fallback identity. This MUST be a synthetic pair that
+# is a member of KNOWN_PLACEHOLDER_IDS so that any firmware accidentally built
+# from these defaults is still caught by the placeholder-donor gates. Do NOT use
+# a real device's IDs here (the old 0x10EC:0x8168 default collided with a genuine
+# Realtek RTL8168 donor and forced it to be blocklisted). 0x8086:0x1234 is the
+# generic synthetic Intel pair (VENDOR_ID_INTEL / DEVICE_ID_GENERIC).
+DEFAULT_VENDOR_ID = 0x8086  # Synthetic Intel (placeholder, never a real donor)
+DEFAULT_DEVICE_ID = 0x1234  # Generic synthetic device ID (placeholder)
 DEFAULT_REVISION_ID = 0x15
 # CRITICAL: Default class code must be unknown (000000), NOT Ethernet!
 # This value should only be used as a last resort - real class code must come from hardware
@@ -313,27 +319,29 @@ class BuildContext:
         require_donor_value(self.revision_id, "revision_id")
         require_donor_value(self.class_code, "class_code")
 
-        # Apply values (with permissive defaults if not strict)
-        # Legacy defaults: vendor_id=0x10EC (Realtek), device_id=0x8168 (RTL8168)
-        # revision_id=0x15, class_code=0x020000 (Ethernet)
+        # Apply values (with permissive defaults if not strict).
+        # Permissive defaults are SYNTHETIC placeholders (0x8086:0x1234, rev 0x15)
+        # that remain members of KNOWN_PLACEHOLDER_IDS, so firmware built from them
+        # is still rejected by the placeholder-donor gates. Never substitute a real
+        # device's IDs here.
         vendor_id = self.vendor_id
         if vendor_id is None:
-            vendor_id = 0x10EC  # Legacy default
-            context_metadata["defaults_used"]["vendor_id"] = 0x10EC
+            vendor_id = DEFAULT_VENDOR_ID  # Synthetic placeholder default
+            context_metadata["defaults_used"]["vendor_id"] = DEFAULT_VENDOR_ID
         else:
             context_metadata["explicit_values"]["vendor_id"] = vendor_id
 
         device_id = self.device_id
         if device_id is None:
-            device_id = 0x8168  # Legacy default
-            context_metadata["defaults_used"]["device_id"] = 0x8168
+            device_id = DEFAULT_DEVICE_ID  # Synthetic placeholder default
+            context_metadata["defaults_used"]["device_id"] = DEFAULT_DEVICE_ID
         else:
             context_metadata["explicit_values"]["device_id"] = device_id
 
         revision_id = self.revision_id
         if revision_id is None:
-            revision_id = 0x15  # Legacy default
-            context_metadata["defaults_used"]["revision_id"] = 0x15
+            revision_id = DEFAULT_REVISION_ID  # Legacy default
+            context_metadata["defaults_used"]["revision_id"] = DEFAULT_REVISION_ID
         else:
             context_metadata["explicit_values"]["revision_id"] = revision_id
 
