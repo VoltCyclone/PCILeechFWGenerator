@@ -619,11 +619,12 @@ def test_reuse_with_present_donor_stays_live(tmp_path, monkeypatch):
 
 
 def _placeholder_capture(directory, msix=False):
-    """A real-looking I210 donor (8086:1533) whose IDs collide with placeholders."""
+    """A capture whose IDs are the synthetic generic placeholder (8086:1234)."""
     offline_fixture(directory, msix=msix)
 
     def mutate(config):
-        config[0:4] = bytes.fromhex("86803315")
+        # vendor 0x8086, device 0x1234, little-endian: 86 80 34 12
+        config[0:4] = bytes.fromhex("86803412")
 
     rewrite_config(directory, mutate)
     return directory
@@ -641,6 +642,29 @@ def test_live_write_snapshot_accepts_placeholder_pair_donor(tmp_path):
         {},
         {"offline_resources": context["offline_resources"]},
     )
+
+
+def _rtl8168_capture(directory, msix=False):
+    """A genuine Realtek RTL8168 donor (10EC:8168), a common real donor card."""
+    offline_fixture(directory, msix=msix)
+
+    def mutate(config):
+        # vendor 0x10EC, device 0x8168, little-endian: EC 10 68 81
+        config[0:4] = bytes.fromhex("ec106881")
+
+    rewrite_config(directory, mutate)
+    return directory
+
+
+def test_offline_real_rtl8168_accepted_without_escape_hatch(tmp_path, monkeypatch):
+    # Regression: the real RTL8168 is no longer blocklisted (tcl_builder default
+    # is now the synthetic 0x8086:0x1234), so it must load with no escape hatch.
+    from pcileechfwgenerator.host_collect.offline import load_offline_capture
+
+    monkeypatch.delenv("PCILEECH_ALLOW_PLACEHOLDER_IDS", raising=False)
+    snapshot = load_offline_capture(_rtl8168_capture(tmp_path))
+    assert snapshot.identity.vendor_id == 0x10EC
+    assert snapshot.identity.device_id == 0x8168
 
 
 def test_offline_placeholder_honors_escape_hatch(tmp_path, monkeypatch):

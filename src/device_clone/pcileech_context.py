@@ -2727,7 +2727,7 @@ class PCILeechContextBuilder:
 
         # Reject known synthetic/placeholder identities at the earliest point.
         # Unlike the missing/zero check above, this catches populated-but-fake
-        # pairs (e.g. the fabricated Intel I210 default 0x8086:0x1533). The
+        # pairs (e.g. the generic synthetic fallback 0x8086:0x1234). The
         # escape hatch only bypasses this pair check, never the missing check.
         if os.environ.get("PCILEECH_ALLOW_PLACEHOLDER_IDS") != "1":
 

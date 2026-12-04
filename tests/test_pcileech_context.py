@@ -1032,11 +1032,11 @@ class TestValidation:
             validation_level=ValidationLevel.STRICT,
         )
 
-        # 0x8086:0x1533 is the fabricated Intel I210 default placeholder.
+        # 0x8086:0x1234 is the generic synthetic fallback placeholder.
         placeholder_context = {
             "device_config": {
                 "vendor_id": "8086",
-                "device_id": "1533",
+                "device_id": "1234",
                 "bdf": "0000:03:00.0",
             },
             "config_space": {},
@@ -1075,7 +1075,7 @@ class TestValidation:
         context = {
             "device_config": {
                 "vendor_id": "8086",
-                "device_id": "1533",
+                "device_id": "1234",
                 "bdf": "0000:03:00.0",
             },
             "config_space": {},

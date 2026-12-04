@@ -28,9 +28,14 @@ def _mk_base_ctx(**over):
 def test_permissive_defaults_still_apply():
     ctx = _mk_base_ctx()
     tc = ctx.to_template_context(strict=False)
-    # Legacy defaults appear when not strict
-    assert tc["vendor_id"] == 0x10EC
-    assert tc["device_id"] == 0x8168
+    # Permissive defaults appear when not strict. They are a SYNTHETIC placeholder
+    # pair (0x8086:0x1234) that stays in KNOWN_PLACEHOLDER_IDS — never a real
+    # device's IDs (the old 0x10EC:0x8168 default collided with a genuine RTL8168).
+    assert tc["vendor_id"] == 0x8086
+    assert tc["device_id"] == 0x1234
+    from pcileechfwgenerator.device_clone.constants import is_placeholder_donor_id
+
+    assert is_placeholder_donor_id(tc["vendor_id"], tc["device_id"]) is True
     # Check that metadata tracks defaults if present
     if "context_metadata" in tc:
         if "defaults_used" in tc["context_metadata"]:
