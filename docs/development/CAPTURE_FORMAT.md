@@ -49,9 +49,10 @@ version 1. Separate MMIO trace/model caches are outside this snapshot contract.
 
 ## Publication and interrupted collection
 
-A collector refuses a destination containing either capture file, including a
-partial pair. It serializes both files to temporary files and flushes them before
-publishing the MSI-X sidecar, then the device context. Exclusive hard links make
+A collector refuses a destination containing any capture file, including a
+partial capture. It serializes all files to temporary files and flushes them before
+publishing the optional register learning sidecar, the MSI-X sidecar, and then
+the device context. Exclusive hard links make
 each publication atomic without replacing another writer's file. Directory
 entries are flushed in order. Temporary files are removed during cleanup.
 
@@ -59,6 +60,15 @@ A process interruption can leave temporary files or an orphan sidecar. An orphan
 is rejected, and collection does not silently replace it. A filesystem without
 the required hard-link/fsync support reports a publication error. Keep the old
 directory for inspection and collect into a fresh directory.
+
+## Open findings from the `5d6f45d` host collection review
+
+| Issue | Failure condition | Fix status |
+| --- | --- | --- |
+| Native driver can retain a one-CPU configuration | A probe configures per-CPU resources before stalling and finishes after tracing stops. Cleanup skips the restoring reprobe and removes the tracer journal. | Open |
+| VFIO rollback can accept an unverified `driver_override` | A failed sysfs read becomes an empty string during state capture or restoration verification. The journal can contain the wrong original value or be cleared without verification. | Open |
+| Failed tracing can leak a kernel-log descriptor | Tracer setup or restoration raises after opening `/dev/kmsg` and before normal cleanup closes it. | Open |
+| Required capture files use weaker read checks than the optional learning sidecar | The context and MSI-X reader checks metadata by path, then opens the path again and reads without a byte limit. A FIFO can block the reader. This required-file behavior predates `5d6f45d`. | Open |
 
 ## Existing captures and migration
 

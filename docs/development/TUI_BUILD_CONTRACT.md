@@ -25,7 +25,7 @@ profiler, or a separate privileged VFIO container on this path.
 | `name`, `description`, `device_id`, `created_at`, `last_used` | Profile metadata; not firmware overrides or target selection |
 
 Both modes still need Linux live collection and host Vivado. Container mode is
-host-context-only during templating; it does not support live behavioral
+host-context-only during templating. It does not support live behavioral
 profiling. If environment/VFIO policy changes the requested local profiling
 state, generation fails explicitly instead of silently changing that setting.
 The CLI's `--build-dir` is an alias for `--output`.
@@ -62,7 +62,7 @@ explicitly.
 
 For an old profile, review the error list, set unsupported overrides to their
 neutral values, and save deliberately. New default and built-in profiles use
-supported settings. The donor-dump button can clear an old request; it cannot
+supported settings. The donor-dump button can clear an old request. It cannot
 enable that unavailable path or implicitly change local/container selection.
 
 ## Progress, failure and cancellation
@@ -78,4 +78,11 @@ Real Python subprocess tests cover exit failure, idle output, cancellation and a
 descendant that ignores SIGTERM. They do not prove cleanup of driver bindings,
 device state or containers managed by an external daemon. Those checks still require
 separate Linux/container and hardware acceptance testing.
+
+## Known device-table issues
+
+| Issue | How to reproduce | Fix status |
+| --- | --- | --- |
+| Up can change the selected device without moving the cursor (`572dbd7`). | Select the second row, refresh the table so the cursor returns to row 0, then press Up. The cursor stays on row 0, but the table announces it and changes the device that Start Build would use. | Open |
+| End raises `AttributeError` on Textual 8.2.8. | Focus the device table and press End. The handler calls `DataTable.action_cursor_end`, which is absent. The call predates `572dbd7`. Home, Page Up and Page Down use the same superclass naming pattern. | Open |
 
