@@ -7,6 +7,7 @@ import pytest
 from pcileechfwgenerator.tui.core.ui_coordinator import UICoordinator
 from pcileechfwgenerator.tui.models.configuration import BuildConfiguration
 
+
 def _make_app():
     app = MagicMock()
     app.selected_device = SimpleNamespace(bdf="0000:01:00.0", is_suitable=True)
@@ -34,10 +35,7 @@ async def test_unsupported_donor_dump_aborts_before_install():
 
     coord._validate_donor_module.assert_not_called()
     app.build_orchestrator.start_build.assert_not_called()
-    app.error_handler.handle_operation_error.assert_called_once()
-    assert "donor_dump" in str(
-        app.error_handler.handle_operation_error.call_args.args[1]
-    )
+    assert "donor_dump" in app.log_notification.call_args.args[0]
 
 
 @pytest.mark.asyncio

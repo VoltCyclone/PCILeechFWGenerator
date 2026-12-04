@@ -52,7 +52,15 @@ class _Buttons:
 def _coordinator():
     coord = uc.UICoordinator.__new__(uc.UICoordinator)
     coord.app = MagicMock()
+    from pcileechfwgenerator.tui.models.configuration import BuildConfiguration
+
     coord.app.query_one = _Buttons()
+    coord.app.app_state.set_selected_device.side_effect = (
+        lambda device: setattr(coord.app, "selected_device", device)
+    )
+    coord.app.current_config = BuildConfiguration(board_type="pcileech_75t484_x1")
+    coord.build_orchestrator = MagicMock()
+    coord.build_orchestrator.is_building.return_value = False
     coord._update_compatibility_display = MagicMock()
     return coord
 

@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Container, Horizontal, Vertical
+from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.reactive import reactive
 from textual.widgets import (
     Button,
@@ -200,13 +200,13 @@ class PCILeechTUI(App):
                         )
 
                 # Configuration Panel
-                with Vertical(id="config-panel", classes="panel"):
+                with VerticalScroll(id="config-panel", classes="panel"):
                     yield Static("⚙️ Build Configuration", classes="panel-title")
                     # These are filled by the coordinator at runtime
                     yield Static("Board: (not loaded)", id="board-type")
                     yield Static("Advanced: (none)", id="advanced-features")
                     yield Static("Mode: (idle)", id="build-mode")
-                    with Horizontal(classes="button-row"):
+                    with Vertical(id="config-actions"):
                         yield Button("Configure", id="configure", variant="primary")
                         yield Button("Profiles", id="manage-profiles")
                         yield Button("Load Profile", id="load-profile")
@@ -297,6 +297,8 @@ class PCILeechTUI(App):
             # Set up quick search
             search_input = self.query_one("#quick-search", Input)
             search_input.placeholder = "Type to filter devices..."
+
+            self.ui_coordinator.update_build_start_button()
 
             # Start background tasks
             self.call_after_refresh(self._initialize_app)
@@ -1069,8 +1071,7 @@ class PCILeechTUI(App):
     @property
     def can_start_build(self) -> bool:
         """Determine if a build can be started based on current state."""
-        device = self.selected_device
-        return device is not None and device.is_suitable and self.build_progress is None
+        return self.ui_coordinator.build_start_reason() is None
 
     # Reactive watchers
     def watch_selected_device(self, device: Optional[PCIDevice]) -> None:
@@ -1083,17 +1084,12 @@ class PCILeechTUI(App):
             self.sub_title = "Interactive firmware generation for PCIe devices"
             self.ui_coordinator.clear_compatibility_display()
 
-        # Update button states based on device selection
-        try:
-            from .core.ui_coordinator import unsuitable_reason
+        self.ui_coordinator.update_build_start_button()
 
-            start_button = self.query_one("#start-build", Button)
-            start_button.disabled = not self.can_start_build
-            # Keep the "why disabled" tooltip in step with the selection.
-            start_button.tooltip = unsuitable_reason(device) if device else None
-        except Exception:
-            # Widget might not be available yet
-            pass
+    def watch_current_config(self) -> None:
+        """Recheck eligibility after settings or profiles change."""
+        if hasattr(self, "ui_coordinator"):
+            self.ui_coordinator.update_build_start_button()
 
     def watch_build_progress(self, progress: Optional[BuildProgress]) -> None:
         """React to build progress changes"""

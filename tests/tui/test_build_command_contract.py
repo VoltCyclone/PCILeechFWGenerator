@@ -402,3 +402,45 @@ def test_build_opt_ins_reach_real_parser(field, enabled):
         build_command("0000:03:00.0", config)[3:]
     )
     assert getattr(parsed, field) is enabled
+
+
+@pytest.mark.asyncio
+async def test_start_button_and_shortcut_share_configuration_validation() -> None:
+    """Check that invalid settings disable Start and explain shortcut rejection."""
+    from unittest.mock import MagicMock
+
+    from pcileechfwgenerator.tui.core.ui_coordinator import UICoordinator
+
+    app = MagicMock(
+        selected_device=SimpleNamespace(is_suitable=True),
+        current_config=BuildConfiguration(),
+    )
+    app.build_orchestrator.is_building.return_value = False
+    app.build_orchestrator.start_build = AsyncMock(return_value=True)
+    start = SimpleNamespace(disabled=None, tooltip=None)
+    stop = SimpleNamespace(disabled=True)
+    app.query_one.side_effect = {"#start-build": start, "#stop-build": stop}.__getitem__
+    coordinator = UICoordinator(app)
+
+    coordinator.update_build_start_button()
+    reason = "Select a target board before building"
+    assert start.disabled and start.tooltip == reason
+    await coordinator.handle_build_start()
+    app.log_notification.assert_called_once_with(reason, severity="error")
+    app.notify.assert_called_once_with(reason, severity="error")
+    app.build_orchestrator.start_build.assert_not_awaited()
+
+    app.current_config = BuildConfiguration(board_type="pcileech_75t484_x1")
+    app.build_orchestrator.is_building.return_value = True
+    coordinator.update_build_start_button()
+    assert start.disabled and start.tooltip == "Build already in progress"
+    await coordinator.handle_build_start()
+    app.build_orchestrator.start_build.assert_not_awaited()
+
+    app.build_orchestrator.is_building.return_value = False
+    app.build_progress = object()  # Retained progress from a previous build.
+    coordinator.update_build_start_button()
+    assert not start.disabled and start.tooltip is None
+    await coordinator.handle_build_start()
+    app.build_orchestrator.start_build.assert_awaited_once()
+    assert not start.disabled

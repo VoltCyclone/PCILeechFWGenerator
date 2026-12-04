@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from textual.css.query import NoMatches
+
 from ...log_config import get_logger
 from ...string_utils import log_error_safe, log_info_safe, log_warning_safe
 from ..models.config import BuildConfiguration
@@ -98,8 +100,11 @@ class UICoordinator:
         self.app.app_state.set_selected_device(device)
         self._update_compatibility_display(device)
 
-        # Enable relevant buttons
-        self._update_buttons_for_device_selection(device)
+        try:
+            self.app.query_one("#device-details").disabled = False
+        except NoMatches:
+            pass
+        self.update_build_start_button()
 
         if not announce:
             return
@@ -195,55 +200,63 @@ class UICoordinator:
                 f"📡 PCIe Devices: {device_count}/{total_count} (filtered)"
             )
 
-    def _update_buttons_for_device_selection(self, device: PCIDevice) -> None:
-        """
-        Update button states based on device selection
+    def build_start_reason(self) -> Optional[str]:
+        """Return the current reason a build cannot start."""
+        from .build_contract import validate_build_configuration
 
-        Args:
-            device: The selected device
-        """
+        device = self.app.selected_device
+        if device is None:
+            return "Please select a device first"
+        reason = unsuitable_reason(device)
+        if reason is not None:
+            return reason
+        if self.build_orchestrator.is_building():
+            return "Build already in progress"
         try:
-            self.app.query_one("#device-details").disabled = False
+            validate_build_configuration(self.app.current_config)
+        except (ValueError, OSError) as error:
+            return str(error)
+        return None
+
+    def update_build_start_button(self) -> None:
+        """Keep the Start Build button and its tooltip in sync."""
+        try:
             start = self.app.query_one("#start-build")
-            start.disabled = not device.is_suitable
-            # Hovering the disabled button says why it is disabled.
-            start.tooltip = unsuitable_reason(device)
-        except Exception:
-            # Ignore if buttons don't exist (e.g., in tests)
-            pass
+        except NoMatches:
+            return
+        reason = self.build_start_reason()
+        start.disabled = reason is not None
+        start.tooltip = reason
 
     # Build Orchestration
 
     async def handle_build_start(self) -> None:
-        """
-        Start the build process with validation and error handling
-        """
-        if not self.app.selected_device:
-            self.app.log_notification("Please select a device first", severity="error")
-            return
-
-        # Ctrl+S reaches here without the (disabled) button: enforce the same gate.
-        device = self.app.selected_device
-        issues = unsuitable_issues(device)
-        if issues:
-            log_error_safe(
-                logger, UNSUITABLE_TEMPLATE, prefix="TUI", bdf=device.bdf, issues=issues
-            )
-            try:
-                self.app.notify(unsuitable_reason(device), severity="error", timeout=10)
-            except Exception:
-                # Toasts are best effort; the log keeps the reason.
-                pass
-            return
-
-        if self.build_orchestrator.is_building():
-            self.app.log_notification("Build already in progress", severity="warning")
+        """Start the build process with validation and error handling."""
+        reason = self.build_start_reason()
+        if reason is not None:
+            # Ctrl+S bypasses the disabled button.
+            self.update_build_start_button()
+            device = self.app.selected_device
+            issues = unsuitable_issues(device) if device is not None else None
+            if device is not None and issues:
+                log_error_safe(
+                    logger,
+                    UNSUITABLE_TEMPLATE,
+                    prefix="TUI",
+                    bdf=device.bdf,
+                    issues=issues,
+                )
+                try:
+                    self.app.notify(reason, severity="error", timeout=10)
+                except Exception:
+                    # The reason is already in the log.
+                    pass
+            else:
+                self.app.log_notification(reason, severity="error")
+                self.app.notify(reason, severity="error")
             return
 
         try:
-            from .build_contract import validate_build_configuration
-
-            validate_build_configuration(self.app.current_config)
             # Update button states
             self.app.query_one("#start-build").disabled = True
             self.app.query_one("#stop-build").disabled = False
@@ -281,7 +294,7 @@ class UICoordinator:
                     self.app.log_notification(f"Build failed: {e}", severity="error")
         finally:
             # Reset button states
-            self.app.query_one("#start-build").disabled = False
+            self.update_build_start_button()
             self.app.query_one("#stop-build").disabled = True
 
     async def handle_build_stop(self) -> None:
