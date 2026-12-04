@@ -1373,8 +1373,8 @@ def run_container_templating(args):
         elif context is None:
             log_info_safe(
                 logger,
-                "Auto mode: no source checkout available for the container build. "
-                "Falling back to local mode.",
+                "Auto mode is falling back to local mode because no usable "
+                "container build context was found.",
                 prefix="BUILD",
             )
             use_container = False

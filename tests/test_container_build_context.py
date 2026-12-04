@@ -1,7 +1,7 @@
 """Regression tests for building container images from a source checkout."""
 
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 from pcileechfwgenerator.cli import container
@@ -117,8 +117,9 @@ def test_explicit_container_requires_checkout(monkeypatch, tmp_path, wheel_insta
     )
     run.assert_not_called()
     message = log_error.call_args.args[1]
+    assert "The wheel does not bundle the container build context." in message
     assert "git clone --recurse-submodules" in message
-    assert "PCILEECH_SOURCE_DIR" in message
+    assert "run from the checkout or set PCILEECH_SOURCE_DIR to its path" in message
     assert "--container-mode local" in message
 
 
@@ -127,13 +128,21 @@ def test_auto_mode_falls_back_to_local(monkeypatch, tmp_path, wheel_install):
     monkeypatch.setattr(pcileech, "build_output_directory", lambda _: tmp_path / "out")
     choose_mode = Mock()
     run_local = Mock(return_value=0)
+    log_info = Mock()
     monkeypatch.setattr(pcileech, "_choose_container_mode", choose_mode)
     monkeypatch.setattr(pcileech, "run_local_templating", run_local)
+    monkeypatch.setattr(pcileech, "log_info_safe", log_info)
     args = SimpleNamespace(container_mode="auto")
 
     assert pcileech.run_container_templating(args) == 0
     choose_mode.assert_not_called()
     run_local.assert_called_once_with(args)
+    log_info.assert_any_call(
+        ANY,
+        "Auto mode is falling back to local mode because no usable "
+        "container build context was found.",
+        prefix="BUILD",
+    )
 
 
 def test_ensure_container_image_uses_checkout(monkeypatch, tmp_path, wheel_install):
