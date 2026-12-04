@@ -67,9 +67,9 @@ def missing_container_build_context_message() -> str:
     )
     return (
         invalid_override
-        + "The container image builds from a source checkout. Clone with "
+        + "The wheel does not bundle the container build context. "
+        "Use '--container-mode local', or clone a source checkout with "
         "'git clone --recurse-submodules "
         "https://github.com/VoltCyclone/PCILeechFWGenerator' and run from the "
-        "checkout or set PCILEECH_SOURCE_DIR to its path. "
-        "Alternatively, use '--container-mode local'."
+        "checkout or set PCILEECH_SOURCE_DIR to its path."
     )
