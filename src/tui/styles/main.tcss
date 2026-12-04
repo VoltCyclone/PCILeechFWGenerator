@@ -103,6 +103,11 @@ Footer {
 /* Configuration panel */
 #config-panel {
     width: 1fr;
+    height: 1fr;
+}
+
+#config-actions {
+    height: auto;
 }
 
 /* Compatibility panel */

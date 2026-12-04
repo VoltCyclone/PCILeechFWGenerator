@@ -59,3 +59,31 @@ async def test_every_setting_is_reachable_by_tab_in_a_short_terminal():
         # Save stays on screen (docked), so the dialog can still be confirmed.
         save = dialog.query_one("#save-config")
         assert app.screen.region.contains_region(save.region)
+
+
+@pytest.mark.asyncio
+async def test_main_configuration_panel_scrolls_to_profile_controls() -> None:
+    """Reach the profile controls by scrolling and tabbing in the main panel."""
+    from pcileechfwgenerator.tui.main import PCILeechTUI
+
+    class PanelHarness(App):
+        CSS_PATH = str(CSS)
+        compose = PCILeechTUI.compose
+
+    app = PanelHarness()
+    async with app.run_test(size=(90, 30)) as pilot:
+        panel = app.query_one("#config-panel")
+        configure = panel.query_one("#configure")
+        save = panel.query_one("#save-profile")
+        assert panel.max_scroll_y > 0
+
+        panel.focus()
+        await pilot.press("down")
+        await pilot.pause()
+        assert panel.scroll_y > 0
+
+        configure.focus()
+        await pilot.press("tab", "tab", "tab")
+        await pilot.pause()
+        assert app.focused is save
+        assert panel.content_region.contains_region(save.region)
