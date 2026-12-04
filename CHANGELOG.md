@@ -7,11 +7,29 @@ from conventional-commit messages by git-cliff.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.20.4] - 2026-12-04
+
+### Bug Fixes
+
+- Let --host-collect-only reuse a valid existing capture ([#717](https://github.com/voltcyclone/PCILeechFWGenerator/pull/717)) (2b5c806)
+- Stop blocklisting real donor cards (RTL8168, I210, NVIDIA, NVMe) ([#715](https://github.com/voltcyclone/PCILeechFWGenerator/pull/715)) (e506cd0)
+- Make container-mode error actionable for pip installs ([#716](https://github.com/voltcyclone/PCILeechFWGenerator/pull/716)) (18fa071)
+- Unify TUI build-start eligibility and make Config panel scrollable ([#718](https://github.com/voltcyclone/PCILeechFWGenerator/pull/718)) (2c3aafa)
+
+### Dependencies
+
+- :arrow_up:(deps): Bump github/codeql-action/upload-sarif ([#712](https://github.com/voltcyclone/PCILeechFWGenerator/pull/712)) (d4a1bc9)
+- :arrow_up:(deps): Update tox requirement from >=4.53.0 to >=4.67.16 ([#714](https://github.com/voltcyclone/PCILeechFWGenerator/pull/714)) (539afed)
+
 ## [0.20.3] - 2026-11-29
 
 ### Bug Fixes
 
 - Don't emit a Bar5_64bit override that the 7-series IP lacks ([#708](https://github.com/voltcyclone/PCILeechFWGenerator/pull/708)) (632dc2a)
+
+### Documentation
+
+- Release v0.20.3 *(changelog)* (45acdb5)
 
 ### Features
 
