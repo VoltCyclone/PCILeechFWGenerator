@@ -486,13 +486,13 @@ class TestDonorIdsFromTemplateContext:
         assert donor_ids_from_template_context(ctx).subsystem_vendor_id == 0x8086
 
     def test_returns_none_for_known_placeholder_pair(self):
-        # A populated-but-synthetic pair (Intel I210 default 0x8086:0x1533) must
+        # A populated-but-synthetic pair (generic fallback 0x8086:0x1234) must
         # be rejected the same as missing IDs — it means donor collection failed
         # and a fabricated default leaked in.
         ctx = {
             "device_config": {
                 "vendor_id_int": 0x8086,
-                "device_id_int": 0x1533,
+                "device_id_int": 0x1234,
                 "subsystem_vendor_id_int": 0x8086,
                 "subsystem_device_id_int": 0x0001,
                 "revision_id_int": 0x03,
@@ -504,9 +504,6 @@ class TestDonorIdsFromTemplateContext:
         "vid,did",
         [
             (0x8086, 0x1234),  # generic fallback
-            (0x8086, 0x1533),  # synthetic I210
-            (0x8086, 0x2522),  # synthetic NVMe
-            (0x10DE, 0x2204),  # synthetic GPU
             (0x10EE, 0x0666),  # Xilinx FIFO default
             (0x10EE, 0x0007),  # Xilinx FIFO default
         ],
@@ -533,20 +530,20 @@ class TestDonorIdsFromTemplateContext:
         assert donor == DonorIDs(0x10EC, 0x8168, 0x10EC, 0x0123, 0x15)
 
     def test_placeholder_allowed_with_env_escape_hatch(self, monkeypatch):
-        # The escape hatch lets a genuine device whose real IDs collide with the
-        # placeholder set still build — but never bypasses the missing/zero check.
+        # The escape hatch lets a build proceed even when the identity is a known
+        # synthetic placeholder (0x8086:0x1234) — but never bypasses missing/zero.
         monkeypatch.setenv("PCILEECH_ALLOW_PLACEHOLDER_IDS", "1")
         ctx = {
             "device_config": {
                 "vendor_id_int": 0x8086,
-                "device_id_int": 0x1533,
+                "device_id_int": 0x1234,
                 "subsystem_vendor_id_int": 0x8086,
                 "subsystem_device_id_int": 0x0001,
                 "revision_id_int": 0x03,
             }
         }
         donor = donor_ids_from_template_context(ctx)
-        assert donor == DonorIDs(0x8086, 0x1533, 0x8086, 0x0001, 0x03)
+        assert donor == DonorIDs(0x8086, 0x1234, 0x8086, 0x0001, 0x03)
 
 
 # ---------------------------------------------------------------------------

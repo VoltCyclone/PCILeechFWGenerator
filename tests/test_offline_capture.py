@@ -619,11 +619,12 @@ def test_reuse_with_present_donor_stays_live(tmp_path, monkeypatch):
 
 
 def _placeholder_capture(directory, msix=False):
-    """A real-looking I210 donor (8086:1533) whose IDs collide with placeholders."""
+    """A capture whose IDs are the synthetic generic placeholder (8086:1234)."""
     offline_fixture(directory, msix=msix)
 
     def mutate(config):
-        config[0:4] = bytes.fromhex("86803315")
+        # vendor 0x8086, device 0x1234, little-endian: 86 80 34 12
+        config[0:4] = bytes.fromhex("86803412")
 
     rewrite_config(directory, mutate)
     return directory

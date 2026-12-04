@@ -45,26 +45,30 @@ DEVICE_ID_FALLBACK = 0x0000  # Fallback when device ID is missing
 # for its vendor.
 #
 # A pair must only be listed here if NO code path can carry a *genuine* donor's
-# real identity through this gate as that pair. The Realtek RTL8168 (0x10EC:0x8168)
-# is a very common real donor card; it used to be listed because tcl_builder's
-# permissive fallback fabricated exactly 0x10EC:0x8168, which made a real RTL8168
-# indistinguishable from the default. That fallback is now a synthetic pair
-# (0x8086:0x1234, below), so the real RTL8168 is no longer blocklisted and clones
-# without an escape hatch.
+# real identity through this gate as that pair. Every entry below is therefore a
+# purely SYNTHETIC sentinel that the fallback machinery may emit when donor data
+# is missing — never a real device ID. The fabrication path was fixed to only
+# ever emit 0x8086:0x1234 (get_fallback_device_id always returns DEVICE_ID_GENERIC;
+# tcl_builder's permissive default is the same pair), so no real donor's identity
+# can arrive here as one of these pairs.
 #
-# KNOWN REMAINING COLLISIONS: the synthetic Intel I210 (0x8086:0x1533) and NVIDIA
-# (0x10DE:0x2204) defaults are also real device IDs. Cloning a genuine such device
-# still requires the PCILEECH_ALLOW_PLACEHOLDER_IDS escape hatch (see
-# is_placeholder_donor_id). The same fallback-de-collision fix should be applied
-# to those before they are removed from this set.
+# HISTORY: this set used to contain the REAL IDs of common donor cards — Realtek
+# RTL8168 (0x10EC:0x8168), Intel I210 (0x8086:0x1533), NVIDIA (0x10DE:0x2204) and
+# the Intel NVMe controller (0x8086:0x2522) — because the fallback code fabricated
+# or exposed those exact pairs, making a genuine such donor indistinguishable from
+# a placeholder and wrongly rejecting it. Those IDs were removed once the fallbacks
+# stopped emitting them. Do NOT re-add a real device ID here; fix the fallback to
+# emit a synthetic sentinel instead.
+#
+# What remains is reachable as fabricated output: 0x8086:0x1234 is the sole value
+# the fallback machinery can emit, and 0x10EE:0x0666 / 0x10EE:0x0007 are the Xilinx
+# defaults baked into pcileech_fifo.sv that ship verbatim when donor patching fails
+# (see fifo_donor_patcher). None is a real donor card anyone clones.
 KNOWN_PLACEHOLDER_IDS: Final[frozenset] = frozenset(
     {
-        (int(VENDOR_ID_INTEL), DEVICE_ID_GENERIC),  # 0x8086:0x1234 (tcl default)
-        (int(VENDOR_ID_INTEL), DEVICE_ID_INTEL_ETH),  # 0x8086:0x1533 (synthetic I210)
-        (int(VENDOR_ID_INTEL), DEVICE_ID_INTEL_NVME),  # 0x8086:0x2522 (synthetic NVMe)
-        (int(VENDOR_ID_NVIDIA), DEVICE_ID_NVIDIA_GPU),  # 0x10DE:0x2204 (synthetic GPU)
-        (0x10EE, 0x0666),  # Xilinx FIFO default
-        (0x10EE, 0x0007),  # Xilinx FIFO default
+        (int(VENDOR_ID_INTEL), DEVICE_ID_GENERIC),  # 0x8086:0x1234 (sole fallback pair)
+        (0x10EE, 0x0666),  # Xilinx pcileech_fifo.sv default (un-patched firmware)
+        (0x10EE, 0x0007),  # Xilinx pcileech_fifo.sv default (un-patched firmware)
     }
 )
 
@@ -132,20 +136,22 @@ def get_fallback_vendor_id(prefer_random: bool = False) -> int:
 
 
 def get_fallback_device_id(vendor_id: Optional[int] = None) -> int:
-    """Get a fallback device ID appropriate for the given vendor ID.
+    """Get a synthetic fallback device ID.
+
+    Always returns the generic synthetic device ID (0x1234), regardless of
+    vendor. It must NOT return a *real* device ID: pairing a real vendor with a
+    real device ID here fabricates a plausible donor identity that collides with
+    genuine hardware and forces that pair onto KNOWN_PLACEHOLDER_IDS (this is
+    exactly how the real Realtek RTL8168, Intel I210 and NVIDIA defaults ended up
+    blocklisted and rejected real donors). 0x8086:0x1234 stays a known placeholder.
 
     Args:
-        vendor_id: The vendor ID to get a matching device ID for.
-                  If None, returns the generic device ID (0x1234).
+        vendor_id: Accepted for backward compatibility; ignored.
 
     Returns:
-        A device ID integer to use as fallback.
+        The generic synthetic device ID (0x1234).
     """
-    if vendor_id == VENDOR_ID_INTEL:
-        return DEVICE_ID_INTEL_ETH
-    elif vendor_id == VENDOR_ID_NVIDIA:
-        return DEVICE_ID_NVIDIA_GPU
-    return DEVICE_ID_GENERIC  # Default to generic device ID
+    return DEVICE_ID_GENERIC
 
 
 # Board to FPGA part mapping
