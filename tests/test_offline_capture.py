@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from pcileechfwgenerator.host_collect.snapshot import SnapshotError
@@ -616,6 +617,60 @@ def test_reuse_with_absent_donor_routes_through_from_capture(tmp_path, monkeypat
 def test_reuse_with_present_donor_stays_live(tmp_path, monkeypatch):
     _, args = _reuse_build(tmp_path, monkeypatch, sysfs_config=True)
     assert not getattr(args, "from_capture", None)
+
+
+@pytest.mark.parametrize(
+    ("state", "message"),
+    [
+        ("valid", "Capture already present, reusing"),
+        ("different-bdf", "does not match the requested donor"),
+        ("partial", "partial capture"),
+        ("invalid", "missing or unreadable msix_data.json"),
+    ],
+)
+def test_host_collect_only_existing_capture(tmp_path, monkeypatch, state, message):
+    """Reuse a valid capture and preserve files when validation fails."""
+    from pcileechfwgenerator.host_collect import snapshot as snapshot_mod
+
+    datastore = tmp_path / "datastore"
+    context = offline_fixture(datastore)
+    bdf = "0000:04:00.0" if state == "different-bdf" else "0000:03:00.0"
+    if state == "partial":
+        context.unlink()
+    if state == "invalid":
+        (datastore / "msix_data.json").unlink()
+    contents = {path.name: path.read_bytes() for path in datastore.iterdir()}
+    monkeypatch.setattr(snapshot_mod, "SYSFS_PCI_ROOT", tmp_path / "sys")
+    collect = Mock()
+    template = Mock()
+    log = Mock()
+    monkeypatch.setattr(pcileech, "run_host_collect", collect)
+    monkeypatch.setattr(pcileech, "run_local_templating", template)
+    valid = state == "valid"
+    monkeypatch.setattr(pcileech, "log_info_safe" if valid else "log_error_safe", log)
+    args = pcileech.create_parser().parse_args(
+        [
+            "build",
+            "--bdf",
+            bdf,
+            "--board",
+            "pcileech_75t484_x1",
+            "--datastore",
+            str(datastore),
+            "--host-collect-only",
+            "--local",
+        ]
+    )
+
+    assert pcileech.handle_build(args) == (0 if valid else 1)
+    collect.assert_not_called()
+    template.assert_not_called()
+    output = log.call_args.args[1]
+    assert message in output
+    if not valid:
+        assert "Pass a different --datastore or remove that directory" in output
+        assert str(datastore) in output
+    assert {path.name: path.read_bytes() for path in datastore.iterdir()} == contents
 
 
 def _placeholder_capture(directory, msix=False):

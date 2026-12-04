@@ -1117,15 +1117,13 @@ def handle_build(args):
             )
             return 1
 
-        # Stage 1: host-only data collection
-        if getattr(args, "host_collect_only", False):
-            return run_host_collect(args)
-
         from pcileechfwgenerator.host_collect.snapshot import (
+            SnapshotError,
             load_snapshot,
             verify_current_device,
         )
 
+        host_only = getattr(args, "host_collect_only", False)
         # Resolve once and show it: a relative default lands wherever the
         # command runs, and users clearing a capture need the exact folder.
         datastore = Path(args.datastore).expanduser().resolve()
@@ -1153,8 +1151,8 @@ def handle_build(args):
                 logger,
                 safe_format(
                     "An earlier Stage 1 was interrupted and left a partial "
-                    "capture in {path}. Delete that directory (or pass a new "
-                    "--datastore) and rerun.",
+                    "capture in {path}. Pass a different --datastore or "
+                    "remove that directory and rerun.",
                     path=str(datastore),
                 ),
                 prefix="BUILD",
@@ -1167,10 +1165,29 @@ def handle_build(args):
                 prefix="BUILD",
             )
             rc = run_host_collect(args)
-            if rc != 0:
+            if host_only or rc != 0:
                 return rc
-        snapshot = load_snapshot(device_ctx, msix_path, args.bdf)
-        if reused and verify_current_device(snapshot) == "absent":
+        try:
+            snapshot = load_snapshot(device_ctx, msix_path, args.bdf)
+            donor_absent = reused and verify_current_device(snapshot) == "absent"
+        except SnapshotError as error:
+            if not host_only:
+                raise
+            log_error_safe(
+                logger,
+                safe_format(
+                    "Cannot reuse capture in {path}: {error}. Pass a different "
+                    "--datastore or remove that directory and rerun.",
+                    path=str(datastore),
+                    error=str(error),
+                ),
+                prefix="BUILD",
+            )
+            return 1
+        if host_only:
+            log_info_safe(logger, "Capture already present, reusing", prefix="BUILD")
+            return 0
+        if donor_absent:
             log_warning_safe(
                 logger,
                 "Donor is not present at the captured address; rebuilding from "
