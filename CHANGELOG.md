@@ -7,10 +7,17 @@ from conventional-commit messages by git-cliff.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.21.1] - 2026-12-05
+
+### Bug Fixes
+
+- Stop the donor IP override from making working builds look failed ([#720](https://github.com/voltcyclone/PCILeechFWGenerator/pull/720)) (8235050)
+
 ## [0.21.0] - 2026-12-05
 
 ### Documentation
 
+- Release v0.21.0 *(changelog)* (96e3258)
 - Record open host-collection and device-table findings *(development)* (ffcc399)
 
 ### Features
@@ -30,6 +37,10 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 - :arrow_up:(deps): Bump github/codeql-action/upload-sarif ([#712](https://github.com/voltcyclone/PCILeechFWGenerator/pull/712)) (d4a1bc9)
 - :arrow_up:(deps): Update tox requirement from >=4.53.0 to >=4.67.16 ([#714](https://github.com/voltcyclone/PCILeechFWGenerator/pull/714)) (539afed)
+
+### Documentation
+
+- Release v0.20.4 *(changelog)* (d391549)
 
 ## [0.20.3] - 2026-11-29
 
