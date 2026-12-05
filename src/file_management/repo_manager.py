@@ -186,7 +186,9 @@ class RepoManager:
                         "voltcyclone-fpga not found at {path}.\n"
                         "Container image may be corrupted or out of date.\n"
                         "From a source checkout, rebuild the container image with:\n"
-                        "  podman build -t pcileech-fwgen -f Containerfile .",
+                        "  podman build --build-arg VOLTCYCLONE_FPGA_REF="
+                        "$(git rev-parse HEAD:lib/voltcyclone-fpga) "
+                        "-t pcileech-fwgen -f Containerfile .",
                         path=SUBMODULE_PATH,
                     )
                 )
@@ -206,7 +208,9 @@ class RepoManager:
                         "voltcyclone-fpga at {path} is incomplete or corrupted.\n"
                         "Container image may need to be rebuilt.\n"
                         "From a source checkout, rebuild the container image with:\n"
-                        "  podman build -t pcileech-fwgen -f Containerfile .",
+                        "  podman build --build-arg VOLTCYCLONE_FPGA_REF="
+                        "$(git rev-parse HEAD:lib/voltcyclone-fpga) "
+                        "-t pcileech-fwgen -f Containerfile .",
                         path=SUBMODULE_PATH,
                     )
                 )

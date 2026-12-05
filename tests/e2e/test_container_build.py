@@ -27,6 +27,15 @@ pytestmark = [
 ]
 
 
+def _board_ref(repo_root: Path) -> str:
+    from pcileechfwgenerator.utils.container_context import resolve_board_ref
+
+    ref = resolve_board_ref(repo_root)
+    if ref is None:
+        pytest.skip("not a git checkout; no voltcyclone-fpga pin to build with")
+    return ref
+
+
 def test_containerfile_build_stage(
     container_runtime: str, repo_root: Path, tmp_path: Path
 ) -> None:
@@ -43,6 +52,8 @@ def test_containerfile_build_stage(
             "Containerfile",
             "--tag",
             image_tag,
+            "--build-arg",
+            f"VOLTCYCLONE_FPGA_REF={_board_ref(repo_root)}",
             ".",
         ],
         cwd=str(repo_root),

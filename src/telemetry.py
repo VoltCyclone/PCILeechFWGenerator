@@ -1,0 +1,823 @@
+"""Opt-in crash reporting.
+
+Off unless the user passes ``--report-errors`` or sets ``PCILEECH_TELEMETRY=1``.
+``DO_NOT_TRACK=1`` always wins. ``PCILEECH_TELEMETRY=preview`` prints the
+exact report to stderr and sends nothing.
+
+The report is an allowlist, not a scrubbed dump: error type and scrubbed
+messages, stack frames as module/function/line (never file paths), the
+environment facts help_ticket.sh would show (install method, kernel version,
+container runtime, Vivado version, VFIO state, ...) as enums, booleans and
+version numbers, the build options as booleans, and where it ran from as
+path shapes (home -> "~", uncommon directory names -> "<dir>"). No locals,
+log lines, donor IDs, BDFs, hostnames, lspci output or literal paths.
+It goes to a Cloudflare Worker (the private VoltCyclone/pcileech-telemetry-worker
+repo) that validates the same schema, scrubs again, rate-limits, and forwards
+to Datadog without the client's IP. Change the schema in both places together.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess  # nosec B404 - argv-only version probes below
+import sys
+import sysconfig
+import threading
+import traceback
+import urllib.request
+from pathlib import Path
+from typing import Any, Optional
+
+from .log_config import get_logger
+from .string_utils import log_info_safe, log_warning_safe, safe_format
+
+logger = get_logger(__name__)
+
+SCHEMA_VERSION = 1
+DEFAULT_ENDPOINT = "https://telemetry.voltcyclone.info/v1/report"
+_TIMEOUT_SECONDS = 3.0
+# Hard cap on the whole send, DNS included: urlopen's timeout is per socket
+# operation and doesn't bound name resolution.
+_DEADLINE_SECONDS = 5.0
+_MAX_MESSAGE = 300
+# Scrub at most this much text; the rules are linear-ish per position but a
+# multi-megabyte exception string would still stall the except block.
+_MAX_SCRUB_INPUT = 4096
+_DISK_BUCKETS_GB = (0, 1, 5, 10, 25, 50, 100, 250, 500, 1000, 5000)
+_MEM_BUCKETS_GB = (0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024)
+_MAX_FRAMES = 40
+
+COMMANDS = frozenset(
+    {"build", "tui", "flash", "check", "capture", "version", "donor-template"}
+)
+STAGES = frozenset(
+    {
+        "startup",
+        "requirements",
+        "collect",
+        "template",
+        "vivado",
+        "flash",
+        "check",
+        "tui",
+    }
+)
+MODES = frozenset({"local", "container", "host"})
+CONTAINER_MODES = frozenset({"auto", "container", "local"})
+_GIB = 1 << 30
+
+_TRUTHY = {"1", "true", "yes", "on"}
+_KIND = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{0,127}")
+_BOARD = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+_IDENT = re.compile(r"[A-Za-z_<][A-Za-z0-9_.<>-]{0,127}")
+_VERSION = re.compile(r"[0-9A-Za-z.+_-]{1,64}")
+_OS_ID = re.compile(r"[a-z0-9._-]{1,32}")
+_OS_VERSION = re.compile(r"[0-9A-Za-z._-]{0,32}")
+_ARCH = re.compile(r"[A-Za-z0-9_-]{1,16}")
+# Kernel release cut to its numeric prefix ("6.8.0-45"): a custom
+# LOCALVERSION suffix can carry a hostname or username.
+_KERNEL = re.compile(r"\d{1,3}\.\d{1,3}(?:\.\d{1,4})?(?:-\d{1,6})?")
+_TOOL_VERSION = re.compile(r"\d{1,4}\.\d{1,4}(?:\.\d{1,4})?")
+_VIVADO_VERSION = re.compile(r"20\d\d\.\d(?:\.\d)?")
+
+_FILE_EXTENSIONS = (
+    "json|py|sv|svh|v|vh|tcl|xdc|coe|bit|bin|mcs|log|txt|yaml|yml|toml|cfg|"
+    "conf|ini|xpr|dcp|rpt|mem|hex|sh|j2|csv|xml|zip|tar|gz|ko|so"
+)
+_HOST_SUFFIXES = (
+    "local|lan|internal|intranet|home|corp|localdomain|domain|com|net|org|"
+    "io|dev|cloud|arpa|edu|gov|mil|us|uk|de|eu|ru|cn"
+)
+_NAME_KEYWORDS = r"host(?:name)?|user(?:name)?|login|owner|node|machine|computer"
+_SERIAL_KEYWORDS = r"serial(?:\s+number)?|s/n|sn|dsn|uuid|guid|asset(?:\s+tag)?"
+_HEXCHAR = r"0-9a-f"
+
+# Order matters: broad shapes (quoted paths, URLs, emails, paths, named
+# values) run before the narrow hex rules, so a path containing a BDF becomes
+# one <path> rather than fragments. Hex rules use explicit lookarounds rather
+# than \b because IDs are routinely glued with "_" (pci_0000_03_00_0,
+# vendor_10de, VEN_10EC), which \b treats as part of the word.
+# The Worker (src/validate.ts) applies the same list; change both together.
+_SCRUB_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    # A quoted span that looks like a file path, spaces and all.
+    (
+        re.compile(
+            rf"(['\"])[^'\"\n]{{0,512}}?(?:[/\\][^'\"\n]{{0,512}}?"
+            rf"|\.(?:{_FILE_EXTENSIONS}))\1",
+            re.I,
+        ),
+        r"\1<path>\1",
+    ),
+    (re.compile(r"\b[a-z][a-z0-9+.-]{0,15}://\S+", re.I), "<url>"),
+    (re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63})+"), "<email>"),
+    (re.compile(r"(?:~|\.{1,2})?/[^\s'\",:;)\]]+"), "<path>"),
+    (re.compile(r"\b[\w.-]+/[^\s'\",:;)\]]+"), "<path>"),
+    (re.compile(r"\b[A-Za-z]:\\[^'\"\n]*"), "<path>"),
+    # Keyword rules need a real separator and skip placeholders, so running
+    # the scrubber twice (client, then Worker) changes nothing.
+    (
+        re.compile(
+            rf"(?<!<)\b({_NAME_KEYWORDS})(\s*[:=]\s*|\s+)(?!<)['\"]?[^\s'\",;)<>]+",
+            re.I,
+        ),
+        r"\1\2<name>",
+    ),
+    (
+        re.compile(
+            rf"(?<!<)\b({_SERIAL_KEYWORDS})(\s*[:=#-]\s*|\s+)(?!<)['\"]?[^\s'\",;)<>]+",
+            re.I,
+        ),
+        r"\1\2<id>",
+    ),
+    (
+        re.compile(rf"\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:{_HOST_SUFFIXES})\b", re.I),
+        "<host>",
+    ),
+    (re.compile(rf"\bpci:v[{_HEXCHAR}]{{8}}d[{_HEXCHAR}]{{8}}\S*", re.I), "<modalias>"),
+    (
+        re.compile(
+            rf"\b(?:VEN|DEV|VID|PID|SUBSYS|SVID|SSID|REV)_[{_HEXCHAR}]{{2,8}}", re.I
+        ),
+        "<id>",
+    ),
+    (
+        re.compile(
+            rf"(?<![{_HEXCHAR}])(?:[{_HEXCHAR}]{{2}}[:-]){{7}}[{_HEXCHAR}]{{2}}(?![{_HEXCHAR}])",  # noqa: E501
+            re.I,
+        ),
+        "<dsn>",
+    ),
+    (
+        re.compile(
+            rf"(?<![{_HEXCHAR}])[{_HEXCHAR}]{{4}}[:_][{_HEXCHAR}]{{2}}[:_][{_HEXCHAR}]{{2}}[._][0-7](?![{_HEXCHAR}])",  # noqa: E501
+            re.I,
+        ),
+        "<bdf>",
+    ),
+    (
+        re.compile(
+            rf"(?<![{_HEXCHAR}:])[{_HEXCHAR}]{{2}}:[{_HEXCHAR}]{{2}}\.[0-7](?![{_HEXCHAR}])",  # noqa: E501
+            re.I,
+        ),
+        "<bdf>",
+    ),
+    (
+        re.compile(
+            rf"(?<![{_HEXCHAR}])(?:[{_HEXCHAR}]{{2}}[:-]){{5}}[{_HEXCHAR}]{{2}}(?![{_HEXCHAR}])",  # noqa: E501
+            re.I,
+        ),
+        "<mac>",
+    ),
+    (re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])"), "<ip>"),
+    # IPv6, full or "::"-compressed: 3+ groups, or 2+ around a "::".
+    (
+        re.compile(
+            rf"(?<![{_HEXCHAR}:])(?=[{_HEXCHAR}:]*::|(?:[{_HEXCHAR}]{{1,4}}:){{2}}[{_HEXCHAR}])[{_HEXCHAR}]{{0,4}}(?::[{_HEXCHAR}]{{0,4}}){{2,7}}(?![{_HEXCHAR}:])",  # noqa: E501
+            re.I,
+        ),
+        "<ip>",
+    ),
+    (
+        re.compile(
+            rf"(?<![{_HEXCHAR}])[{_HEXCHAR}]{{4}}[:_][{_HEXCHAR}]{{4}}(?![{_HEXCHAR}])",
+            re.I,
+        ),
+        "<id>",
+    ),
+    (re.compile(rf"0x[{_HEXCHAR}]+", re.I), "<hex>"),
+    (re.compile(rf"(?<![0-9a-z])[{_HEXCHAR}]{{8,}}(?![0-9a-z])", re.I), "<hex>"),
+    # 4-hex-digit tokens with a digit: device/vendor IDs. English words that
+    # happen to be hex ("face", "dead") survive.
+    (
+        re.compile(
+            rf"(?<![0-9a-z])(?=[{_HEXCHAR}]{{0,3}}\d)[{_HEXCHAR}]{{4}}(?![0-9a-z])",
+            re.I,
+        ),
+        "<hex>",
+    ),
+    # Serial- and model-like tokens: 5+ alphanumerics with a letter and at
+    # least two digits (RTL8168, S4EWNX0R123456, GA102). Keeps python3, utf8.
+    (
+        re.compile(
+            r"(?<![A-Za-z0-9])(?=[A-Za-z0-9]*[A-Za-z])(?=(?:[A-Za-z]*\d){2})[A-Za-z0-9]{5,}(?![A-Za-z0-9])"  # noqa: E501
+        ),
+        "<id>",
+    ),
+)
+
+_context: dict[str, Any] = {
+    "command": "unknown",
+    "stage": "startup",
+    "board": None,
+    "mode": "unknown",
+}
+_options: dict[str, Any] = {
+    "container_mode": "unknown",
+    "from_capture": False,
+    "templates_only": False,
+    "host_collect_only": False,
+    "mmio_learning": True,
+}
+# Datastore location, used only to classify it at report time. Never sent.
+_datastore: Optional[Path] = None
+_cli_opt_in = False
+_hint_shown = False
+
+
+def configure(
+    *,
+    opt_in: bool = False,
+    command: Optional[str] = None,
+    board: Optional[str] = None,
+) -> None:
+    """Record the CLI flag and run context once arguments are parsed."""
+    global _cli_opt_in
+    _cli_opt_in = bool(opt_in)
+    if command:
+        _context["command"] = command if command in COMMANDS else "unknown"
+    if board is not None:
+        set_board(board)
+
+
+def record_options(args: Any) -> None:
+    """Keep the build options that matter for triage, as booleans and enums."""
+    global _datastore
+    mode = (
+        "local"
+        if getattr(args, "local", False)
+        else getattr(args, "container_mode", None)
+    )
+    from_capture = getattr(args, "from_capture", None)
+    _options.update(
+        container_mode=mode if mode in CONTAINER_MODES else "unknown",
+        from_capture=bool(from_capture),
+        templates_only=bool(getattr(args, "templates_only", False)),
+        host_collect_only=bool(getattr(args, "host_collect_only", False)),
+        mmio_learning=not getattr(args, "no_mmio_learning", False),
+    )
+    location = from_capture or getattr(args, "datastore", None)
+    _datastore = Path(location) if isinstance(location, str) and location else None
+
+
+def set_stage(stage: str) -> None:
+    """Record the pipeline stage a later failure belongs to."""
+    _context["stage"] = stage if stage in STAGES else "unknown"
+
+
+def set_board(board: Optional[str]) -> None:
+    """Record the board name, dropping anything outside the allowed shape."""
+    _context["board"] = board if board and _BOARD.fullmatch(board) else None
+
+
+def set_mode(mode: str) -> None:
+    """Record whether Stage 2 runs locally, in a container, or on the host."""
+    _context["mode"] = mode if mode in MODES else "unknown"
+
+
+def _env_setting() -> str:
+    return os.environ.get("PCILEECH_TELEMETRY", "").strip().lower()
+
+
+def is_enabled() -> bool:
+    """Whether the user opted in. DO_NOT_TRACK=1 always disables."""
+    if os.environ.get("DO_NOT_TRACK", "").strip().lower() in _TRUTHY:
+        return False
+    return _cli_opt_in or _env_setting() in _TRUTHY or _env_setting() == "preview"
+
+
+def _cap(text: str, limit: int = _MAX_MESSAGE) -> str:
+    """Cap at ``limit`` UTF-16 code units, which is how the Worker counts."""
+    text = text[:limit]
+    while len(text.encode("utf-16-le")) > 2 * limit:
+        text = text[:-1]
+    return text
+
+
+def scrub_message(text: str) -> str:
+    """Replace identifiers, paths and addresses with placeholders; cap length."""
+    # One line only: newlines would let a message forge traceback frames.
+    text = re.sub(r"\s+", " ", text[:_MAX_SCRUB_INPUT])
+    for pattern, replacement in _SCRUB_RULES:
+        text = pattern.sub(replacement, text)
+    return _cap(text.strip())
+
+
+def _message(exc: BaseException) -> str:
+    """Return the text worth scrubbing; an OSError drops its filename(s)."""
+    if isinstance(exc, OSError) and exc.errno is not None:
+        return f"[Errno {exc.errno}] {exc.strerror or ''}".strip()
+    try:
+        return str(exc)
+    except Exception:  # noqa: BLE001 - a broken __str__ must not escape
+        return "<unprintable>"
+
+
+def _kind(exc: BaseException) -> str:
+    cls = type(exc)
+    name = cls.__qualname__
+    if cls.__module__ not in ("builtins", "__main__"):
+        name = f"{cls.__module__}.{name}"
+    # Anything outside the allowlisted shape (dynamic classes, odd modules)
+    # collapses to the bare class name, or a sentinel.
+    if _KIND.fullmatch(name):
+        return name
+    return cls.__name__ if _KIND.fullmatch(cls.__name__) else "UnknownError"
+
+
+def _search_roots() -> list[tuple[Path, str]]:
+    """Directories whose files map to importable module names, longest first."""
+    roots: list[tuple[Path, str]] = []
+    package_dir = Path(__file__).resolve().parent
+    roots.append((package_dir, "pcileechfwgenerator"))
+    paths = sysconfig.get_paths()
+    for key in ("purelib", "platlib", "stdlib", "platstdlib"):
+        if paths.get(key):
+            roots.append((Path(paths[key]).resolve(), ""))
+    for entry in sys.path:
+        if entry and entry.endswith(("site-packages", "dist-packages")):
+            roots.append((Path(entry).resolve(), ""))
+    roots.sort(key=lambda item: len(str(item[0])), reverse=True)
+    return roots
+
+
+def _module_for(filename: str, roots: list[tuple[Path, str]]) -> str:
+    """Turn a frame's file into a dotted module name, or a fixed sentinel.
+
+    Never returns any part of a path that isn't an importable module, so
+    usernames, checkout locations and datastore directories can't leak.
+    """
+    if filename.startswith("<"):
+        return "<internal>"
+    path = Path(filename)
+    try:
+        path = path.resolve()
+    except (OSError, RuntimeError):
+        return "<external>"
+    for root, prefix in roots:
+        try:
+            rel = path.relative_to(root)
+        except ValueError:
+            continue
+        parts = list(rel.with_suffix("").parts)
+        if parts and parts[-1] == "__init__":
+            parts.pop()
+        dotted = ".".join(p for p in [prefix, *parts] if p)
+        if dotted and _IDENT.fullmatch(dotted):
+            return dotted
+        return "<external>"
+    if path.name == "pcileech.py":
+        return "pcileech"
+    return "<external>"
+
+
+def _frames(exc: BaseException) -> list[dict[str, Any]]:
+    roots = _search_roots()
+    frames = []
+    for summary in traceback.extract_tb(exc.__traceback__)[-_MAX_FRAMES:]:
+        function = summary.name if _IDENT.fullmatch(summary.name) else "<unknown>"
+        line = summary.lineno if isinstance(summary.lineno, int) else 0
+        frames.append(
+            {
+                "module": _module_for(summary.filename, roots),
+                "function": function,
+                "line": max(0, min(line, 1_000_000)),
+            }
+        )
+    return frames
+
+
+def _os_release() -> tuple[str, str]:
+    try:
+        text = Path("/etc/os-release").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return (platform.system().lower() or "unknown", "")
+    fields = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            fields[key.strip()] = value.strip().strip("\"'")
+    os_id = fields.get("ID", "").lower()
+    os_version = fields.get("VERSION_ID", "")
+    return (
+        os_id if _OS_ID.fullmatch(os_id) else "unknown",
+        os_version if _OS_VERSION.fullmatch(os_version) else "",
+    )
+
+
+def _version() -> str:
+    try:
+        from .__version__ import __version__
+
+        # Drop the local segment ("+gffcc399b6.d20261205"): a commit hash can
+        # point at a private fork, and the date marks a dirty tree.
+        public = __version__.split("+", 1)[0]
+        return public if _VERSION.fullmatch(public) else "unknown"
+    except ImportError:
+        return "unknown"
+
+
+def _probe(func: Any, default: Any = None) -> Any:
+    """Run one environment probe; a failing probe reports ``default``."""
+    try:
+        return func()
+    except Exception:  # noqa: BLE001 - diagnostics must never raise
+        return default
+
+
+def _install_method() -> str:
+    if os.environ.get("PCILEECH_CONTAINER_MODE") == "true":
+        return "container"
+    if _source_checkout() is not None:
+        return "source"
+    from importlib.metadata import distribution
+
+    direct_url = distribution("PCILeechFWGenerator").read_text("direct_url.json")
+    if direct_url and json.loads(direct_url).get("dir_info", {}).get("editable"):
+        return "editable"
+    return "pip"
+
+
+def _source_checkout() -> Optional[Path]:
+    """Return the repo root when running from a checkout, else None.
+
+    A wheel also installs pcileech.py next to the package in site-packages,
+    so that alone doesn't mean a checkout; the src/ + pyproject.toml layout does.
+    """
+    package_dir = Path(__file__).resolve().parent
+    repo = package_dir.parent
+    if package_dir.name == "src" and (repo / "pyproject.toml").is_file():
+        return repo
+    return None
+
+
+def _bucket(value: Optional[int], steps: tuple[int, ...]) -> Optional[int]:
+    """Round down to a coarse step so exact sizes don't fingerprint a host."""
+    if value is None:
+        return None
+    return max(step for step in steps if step <= max(value, 0))
+
+
+def _kernel() -> Optional[str]:
+    match = _KERNEL.match(platform.release())
+    return match.group(0) if match else None
+
+
+def _container_runtime() -> tuple[str, Optional[str]]:
+    for name in ("podman", "docker"):
+        exe = shutil.which(name)
+        if not exe:
+            continue
+        result = subprocess.run(  # nosec B603 - fixed argv, no shell
+            [exe, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        match = _TOOL_VERSION.search(result.stdout)
+        return name, match.group(0) if match else None
+    return "none", None
+
+
+def _vivado_version() -> Optional[str]:
+    """Version of the first Vivado install found, without running Vivado."""
+    from .vivado_handling.vivado_utils import (
+        _detect_version,
+        _iter_candidate_dirs,
+        _vivado_executable,
+    )
+
+    for root in _iter_candidate_dirs():
+        if _vivado_executable(root):
+            version = _detect_version(root)
+            return version if _VIVADO_VERSION.fullmatch(version) else "unknown"
+    return None
+
+
+def _board_count() -> Optional[int]:
+    from .device_clone.board_config import list_supported_boards
+
+    return len(list_supported_boards() or [])
+
+
+def _iommu_enabled() -> bool:
+    groups = Path("/sys/kernel/iommu_groups")
+    return groups.is_dir() and any(groups.iterdir())
+
+
+def _mem_gb() -> Optional[int]:
+    pages = os.sysconf("SC_PHYS_PAGES")
+    page_size = os.sysconf("SC_PAGE_SIZE")
+    return (pages * page_size) // _GIB if pages > 0 and page_size > 0 else None
+
+
+def _environment() -> dict[str, Any]:
+    runtime, runtime_version = _probe(_container_runtime, ("none", None))
+    return {
+        "install": _probe(_install_method, "unknown"),
+        "venv": sys.prefix != sys.base_prefix,
+        "root": _probe(lambda: os.geteuid() == 0, False),
+        "tui_extra": _probe(
+            lambda: importlib.util.find_spec("textual") is not None, False
+        ),
+        "kernel": _probe(_kernel),
+        "container_runtime": runtime,
+        "container_runtime_version": runtime_version,
+        "vivado": _probe(_vivado_version),
+        "vfio_dev": _probe(lambda: Path("/dev/vfio/vfio").exists(), False),
+        "vfio_pci_loaded": _probe(lambda: Path("/sys/module/vfio_pci").is_dir(), False),
+        "iommu_enabled": _probe(_iommu_enabled, False),
+        "boards": _probe(_board_count),
+        "disk_free_gb": _bucket(
+            _probe(lambda: shutil.disk_usage(Path.cwd()).free // _GIB),
+            _DISK_BUCKETS_GB,
+        ),
+        "mem_gb": _bucket(_probe(_mem_gb), _MEM_BUCKETS_GB),
+    }
+
+
+# Directory names common enough to say nothing about the user. Any other path
+# component is sent as "<dir>"; a home directory (/home/<user>, /Users/<user>)
+# becomes "~". The Worker enforces the same list; change both together.
+SAFE_PATH_PARTS = frozenset(
+    {
+        "bin",
+        "build",
+        "code",
+        "Desktop",
+        "dev",
+        "dist",
+        "dist-packages",
+        "Documents",
+        "Downloads",
+        "env",
+        "etc",
+        "git",
+        "github",
+        "home",
+        "lib",
+        "lib64",
+        "local",
+        "media",
+        "mnt",
+        "opt",
+        "output",
+        "PCILeechFWGenerator",
+        "pcileech",
+        "pcileech.py",
+        "pcileech_datastore",
+        "pcileechfwgenerator",
+        "projects",
+        "repos",
+        "root",
+        "sbin",
+        "share",
+        "site-packages",
+        "snap",
+        "src",
+        "srv",
+        "tmp",
+        "tools",
+        "usr",
+        "var",
+        "venv",
+        ".venv",
+        ".pcileech-venv",
+        "voltcyclone-fpga",
+        "voltcyclone_fpga",
+        "work",
+        "workspace",
+        "Xilinx",
+        "Vivado",
+    }
+)
+_SAFE_LOWER = frozenset(part.lower() for part in SAFE_PATH_PARTS)
+_SAFE_PART_PATTERN = re.compile(r"python(?:3(?:\.\d{1,2})?)?|20\d\d\.\d(?:\.\d)?")
+_HOME_ROOTS = ("home", "Users")
+_MAX_PATH_PARTS = 16
+ENTRY_POINTS = frozenset(
+    {
+        "pcileech",
+        "pcileech-build",
+        "pcileech-generate",
+        "pcileech-tui",
+        "pcileech.py",
+        "pcileech_main.py",
+        "__main__.py",
+    }
+)
+
+
+def redact_path(path: Any) -> Optional[str]:
+    """Reduce a path to its shape: '~', common directory names, '<dir>'."""
+    if path in (None, ""):
+        return None
+    parts = Path(os.path.abspath(str(path))).parts[1:]
+    out: list[str] = []
+    if len(parts) >= 2 and parts[0] in _HOME_ROOTS:
+        out.append("~")
+        parts = parts[2:]
+    else:
+        out.append("")
+    for part in parts[:_MAX_PATH_PARTS]:
+        safe = part.lower() in _SAFE_LOWER or _SAFE_PART_PATTERN.fullmatch(part)
+        out.append(part if safe else "<dir>")
+    if len(parts) > _MAX_PATH_PARTS:
+        out.append("...")
+    return "/".join(out) or "/"
+
+
+def _entry_point() -> str:
+    name = Path(sys.argv[0]).name if sys.argv and sys.argv[0] else ""
+    if name == "-c":
+        return "-c"
+    return name if name in ENTRY_POINTS else "<other>"
+
+
+def _checkout_has_git() -> Optional[bool]:
+    """For source runs: False flags a ZIP download (no submodule pin)."""
+    repo = _source_checkout()
+    return None if repo is None else (repo / ".git").exists()
+
+
+def _paths() -> dict[str, Any]:
+    return {
+        "cwd": _probe(lambda: redact_path(Path.cwd())),
+        "package": _probe(lambda: redact_path(Path(__file__).resolve().parent)),
+        "python": _probe(lambda: redact_path(sys.executable)),
+        "entry": _probe(_entry_point, "<other>"),
+        "sudo": "SUDO_USER" in os.environ,
+        "checkout_git": _probe(_checkout_has_git),
+    }
+
+
+def _datastore_state() -> str:
+    if _datastore is None:
+        return "unknown"
+    if not _datastore.is_dir():
+        return "absent"
+    if (_datastore / "device_context.json").is_file():
+        return "has_context"
+    return "partial" if any(_datastore.iterdir()) else "empty"
+
+
+def _known_board() -> Optional[str]:
+    """Send the board only if it's one we ship; --board is free text."""
+    board = _context["board"]
+    if board is None:
+        return None
+    from .device_clone.board_config import list_supported_boards
+
+    return board if board in set(list_supported_boards() or []) else None
+
+
+def build_report(exc: BaseException) -> dict[str, Any]:
+    """Assemble the allowlisted report from the exception and local probes."""
+    cause = exc.__cause__ or exc.__context__
+    os_id, os_version = _os_release()
+    arch = platform.machine()
+    return {
+        "schema": SCHEMA_VERSION,
+        "version": _version(),
+        "python": f"{sys.version_info.major}.{sys.version_info.minor}",
+        "os_id": os_id,
+        "os_version": os_version,
+        "arch": arch if _ARCH.fullmatch(arch) else "unknown",
+        "command": _context["command"],
+        "stage": _context["stage"],
+        "board": _probe(_known_board),
+        "mode": _context["mode"],
+        "in_container": os.environ.get("PCILEECH_CONTAINER_MODE") == "true",
+        "env": _environment(),
+        "paths": _paths(),
+        "options": {**_options, "datastore": _probe(_datastore_state, "unknown")},
+        "error": {
+            "kind": _kind(exc),
+            "cause_kind": _kind(cause) if cause is not None else None,
+            "message": scrub_message(_message(exc)),
+            "cause_message": (
+                scrub_message(_message(cause)) if cause is not None else None
+            ),
+            "frames": _frames(exc),
+        },
+    }
+
+
+def _endpoint() -> Optional[str]:
+    url = os.environ.get("PCILEECH_TELEMETRY_URL", DEFAULT_ENDPOINT)
+    # https only: the report crosses the internet, and urllib would also
+    # follow file:// or ftp:// if handed one.
+    return url if url.startswith("https://") else None
+
+
+def _send(report: dict[str, Any]) -> Optional[str]:
+    url = _endpoint()
+    if url is None:
+        return None
+    body = json.dumps(report, separators=(",", ":")).encode("utf-8")
+    request = urllib.request.Request(  # noqa: S310 - scheme checked above
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": f"pcileechfwgenerator/{report['version']}",
+        },
+    )
+    with urllib.request.urlopen(  # nosec B310
+        request, timeout=_TIMEOUT_SECONDS
+    ) as response:
+        if response.status != 202:
+            return None
+        payload = json.loads(response.read(4096) or b"{}")
+    report_id = payload.get("id") if isinstance(payload, dict) else None
+    return report_id if isinstance(report_id, str) and len(report_id) <= 64 else None
+
+
+def _send_with_deadline(report: dict[str, Any]) -> tuple[Optional[str], str]:
+    """Send on a daemon thread; give up after _DEADLINE_SECONDS.
+
+    Returns (report_id, failure_kind). A hung send is abandoned, not joined:
+    the daemon thread dies with the process.
+    """
+    outcome: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            outcome["id"] = _send(report)
+        except Exception as error:  # noqa: BLE001 - reported as a kind only
+            outcome["failure"] = type(error).__name__
+
+    worker = threading.Thread(target=run, name="pcileech-error-report", daemon=True)
+    worker.start()
+    worker.join(_DEADLINE_SECONDS)
+    if worker.is_alive():
+        return None, "timeout"
+    if "failure" in outcome:
+        return None, outcome["failure"]
+    return outcome.get("id"), "" if outcome.get("id") else "rejected"
+
+
+def _log_quietly(log: Any, message: str) -> None:
+    """Log without letting a broken handler escape into the caller."""
+    try:
+        log(logger, message, prefix="REPORT")
+    except Exception:  # noqa: BLE001 - must never mask the real error
+        pass
+
+
+def report_exception(exc: BaseException) -> Optional[str]:
+    """Report ``exc`` if the user opted in; return the report ID if sent.
+
+    Never raises (Ctrl-C during the send included): a reporting failure must
+    not mask the original error, and the send gives up after a few seconds.
+    """
+    global _hint_shown
+    if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+        return None
+    try:
+        if not is_enabled():
+            if not _hint_shown and os.environ.get("DO_NOT_TRACK", "") == "":
+                _hint_shown = True
+                _log_quietly(
+                    log_info_safe,
+                    "To help fix this, rerun with --report-errors to send an "
+                    "anonymous error report (device IDs, paths and hostnames "
+                    "are removed; PCILEECH_TELEMETRY=preview shows exactly "
+                    "what would be sent).",
+                )
+            return None
+        report = build_report(exc)
+        if _env_setting() == "preview":
+            print(json.dumps(report, indent=2), file=sys.stderr)
+            return None
+        report_id, failure = _send_with_deadline(report)
+        if report_id:
+            _log_quietly(
+                log_info_safe,
+                safe_format(
+                    "Error report sent. Quote this ID when asking for help: {id}",
+                    id=report_id,
+                ),
+            )
+        else:
+            _log_quietly(
+                log_warning_safe,
+                safe_format("Could not send error report ({kind})", kind=failure),
+            )
+        return report_id
+    except KeyboardInterrupt:
+        return None
+    except Exception as error:  # noqa: BLE001 - must never mask the real error
+        _log_quietly(
+            log_warning_safe,
+            safe_format(
+                "Could not send error report ({kind})", kind=type(error).__name__
+            ),
+        )
+        return None

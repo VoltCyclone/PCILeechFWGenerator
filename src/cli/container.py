@@ -35,8 +35,11 @@ from ..string_utils import (
     safe_format,
 )
 from ..utils.container_context import (
+    MANUAL_BUILD_HINT,
     find_container_build_context,
+    missing_board_ref_message,
     missing_container_build_context_message,
+    resolve_board_ref,
 )
 from .build_constants import (
     DEFAULT_ACTIVE_INTERRUPT_MODE,
@@ -305,7 +308,7 @@ def check_image_staleness(name: str) -> None:
             safe_format(
                 "Container image '{img}' is {days} days old. "
                 "If you experience issues, rebuild from a source checkout with: "
-                "podman system prune -a -f && podman build -t {img} -f Containerfile .",
+                "podman system prune -a -f && " + MANUAL_BUILD_HINT,
                 img=name,
                 days=age_days,
             ),
@@ -334,11 +337,18 @@ def build_image(name: str, tag: str) -> None:
     if context is None:
         raise ConfigurationError(missing_container_build_context_message())
 
+    # The image fetches board files at exactly the commit this checkout pins,
+    # never whatever the upstream default branch happens to be at build time.
+    board_ref = resolve_board_ref(context)
+    if board_ref is None:
+        raise ConfigurationError(missing_board_ref_message(context))
+
     log_info_safe(
         logger,
-        "Building container image {name}:{tag}",
+        "Building container image {name}:{tag} (boards at {ref})",
         name=name,
         tag=tag,
+        ref=board_ref[:12],
     )
     cmd = [
         "podman",
@@ -347,6 +357,8 @@ def build_image(name: str, tag: str) -> None:
         f"{name}:{tag}",
         "-f",
         str(context / "Containerfile"),
+        "--build-arg",
+        f"VOLTCYCLONE_FPGA_REF={board_ref}",
         str(context),
     ]
     subprocess.run(cmd, check=True, cwd=context)
@@ -617,8 +629,11 @@ def run_build(cfg: BuildConfig) -> None:
     try:
         require_podman()
         # Check the rebuild can happen before deleting the working image.
-        if find_container_build_context() is None:
+        context = find_container_build_context()
+        if context is None:
             raise ConfigurationError(missing_container_build_context_message())
+        if resolve_board_ref(context) is None:
+            raise ConfigurationError(missing_board_ref_message(context))
         # Always rebuild container to ensure latest code
         image_name = f"{resolved_image}:{resolved_tag}"
         if image_exists(image_name):

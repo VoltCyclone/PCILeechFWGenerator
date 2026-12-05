@@ -118,7 +118,7 @@ class ErrorTemplates:
             category="system",
             message="Container image 'pcileechfwgenerator' not found and automatic build failed",
             suggested_actions=[
-                "Manually build the container image: podman build -t pcileechfwgenerator:latest .",
+                "Manually build the container image from a git checkout: make container",
                 "Check if Podman is properly installed",
                 "Verify internet connectivity for downloading base images",
                 "Check for sufficient disk space",

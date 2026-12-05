@@ -122,10 +122,14 @@ packages = [
     "pcileechfwgenerator.host_collect",
     "pcileechfwgenerator.pci_capability",
     "pcileechfwgenerator.scripts",
+    # templates/ and tui/dialogs/ have no __init__.py; list them explicitly or
+    # builds without .git (container, plain source tarball) drop their modules.
+    "pcileechfwgenerator.templates",
     "pcileechfwgenerator.templating",
     "pcileechfwgenerator.tui",
     "pcileechfwgenerator.tui.commands",
     "pcileechfwgenerator.tui.core",
+    "pcileechfwgenerator.tui.dialogs",
     "pcileechfwgenerator.tui.models",
     "pcileechfwgenerator.tui.plugins",
     "pcileechfwgenerator.tui.plugins.examples",

@@ -18,7 +18,9 @@ python pcileech.py build --bdf "$BDF" --board "$BOARD" --build-dir "$BUILD_DIR"
 test -f "$BUILD_DIR/generated/pcileech_top.sv" || { echo "Missing generated SV"; exit 1; }
 
 echo "[podman build]"
-podman build -t pcileechfwgen:ci -f Containerfile .
+podman build \
+    --build-arg "VOLTCYCLONE_FPGA_REF=$(git rev-parse HEAD:lib/voltcyclone-fpga)" \
+    -t pcileechfwgen:ci -f Containerfile .
 
 echo "[podman run]"
 podman run --rm \

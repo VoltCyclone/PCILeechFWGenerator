@@ -625,6 +625,14 @@ Environment Variables:
         action="store_true",
         help="Skip automatic requirements checking",
     )
+    parser.add_argument(
+        "--report-errors",
+        action="store_true",
+        help=(
+            "Send an anonymous error report if this run fails (opt-in; no "
+            "device IDs, paths or hostnames). Same as PCILEECH_TELEMETRY=1."
+        ),
+    )
 
     # Auto-detect command from script name for console scripts
     auto_command = None
@@ -887,7 +895,53 @@ Environment Variables:
     if auto_command and not any(arg in sys.argv for arg in subparsers.choices):
         parser.set_defaults(command=auto_command)
 
+    # Also accept --report-errors after the subcommand, where users append it.
+    # SUPPRESS keeps an absent sub-flag from overriding the global one.
+    for subparser in subparsers.choices.values():
+        subparser.add_argument(
+            "--report-errors",
+            action="store_true",
+            default=argparse.SUPPRESS,
+            help="Send an anonymous error report if this run fails (opt-in).",
+        )
+
     return parser
+
+
+def _configure_telemetry(args) -> None:
+    """Hand the opt-in flag and run context to the error reporter."""
+    try:
+        from pcileechfwgenerator import telemetry
+
+        telemetry.configure(
+            opt_in=getattr(args, "report_errors", False),
+            command=getattr(args, "command", None),
+            board=getattr(args, "board", None),
+        )
+        telemetry.record_options(args)
+    except Exception:  # noqa: BLE001 - reporting must never break a command
+        pass
+
+
+def _set_stage(stage: str, mode: str | None = None) -> None:
+    try:
+        from pcileechfwgenerator import telemetry
+
+        telemetry.set_stage(stage)
+        if mode is not None:
+            telemetry.set_mode(mode)
+    except Exception:  # noqa: BLE001 - reporting must never break a command
+        pass
+
+
+def _report_error(exc: BaseException) -> None:
+    """Send an opt-in error report; never raises, even if the import fails."""
+    try:
+        from pcileechfwgenerator.telemetry import report_exception
+
+        report_exception(exc)
+    except Exception:  # noqa: BLE001 - must never mask the original error
+        pass
 
 
 def main():
@@ -900,6 +954,7 @@ def main():
     # Parse args early to check for skip flag
     parser = create_parser()
     args = parser.parse_args()
+    _configure_telemetry(args)
     if getattr(args, "no_mmio_exercise", False):
         # Read by the host-collection observer, in-process or in children.
         os.environ["PCILEECH_MMIO_EXERCISE"] = "0"
@@ -960,6 +1015,7 @@ def main():
             # No command specified, show help
             parser.print_help()
             return 1
+        _configure_telemetry(args)
 
     # Check sudo requirements for hardware operations (Linux only)
     needs_hardware = (args.command in ["build", "check"] and not offline_request) or (
@@ -1164,6 +1220,7 @@ def handle_build(args):
                 "No datastore found; running host collect now",
                 prefix="BUILD",
             )
+            _set_stage("collect", "host")
             rc = run_host_collect(args)
             if host_only or rc != 0:
                 return rc
@@ -1200,15 +1257,20 @@ def handle_build(args):
         # Stage 2: templating / parsing (container or local)
         container_mode = getattr(args, "container_mode", "auto")
         if container_mode == "local" or getattr(args, "local", False):
+            _set_stage("template", "local")
             rc = run_local_templating(args)
         else:
+            _set_stage("template", "container")
             # auto or container - will be resolved in run_container_templating
             rc = run_container_templating(args)
         if rc != 0:
             return rc
 
         # Stage 3: host-side Vivado batch
-        return 0 if getattr(args, "templates_only", False) else run_host_vivado(args)
+        if getattr(args, "templates_only", False):
+            return 0
+        _set_stage("vivado", "host")
+        return run_host_vivado(args)
 
     except KeyboardInterrupt:
         log_error_safe(logger, "Build interrupted by user", prefix="BUILD")
@@ -1219,11 +1281,14 @@ def handle_build(args):
             safe_format("Required module not available: {error}", error=str(e)),
             prefix="BUILD",
         )
+        _report_error(e)
         return 1
     except Exception as e:
         from pcileechfwgenerator.error_utils import log_error_with_root_cause
 
         log_error_with_root_cause(logger, "Build failed", e)
+
+        _report_error(e)
         return 1
 
 
@@ -1243,6 +1308,7 @@ def run_host_collect(args):
             safe_format("Host collector module not found: {err}", err=str(e)),
             prefix="BUILD",
         )
+        _report_error(e)
         return 1
 
     datastore = Path(getattr(args, "datastore", "pcileech_datastore")).resolve()
@@ -1287,7 +1353,9 @@ def _ensure_container_image(runtime: str, logger, tag: str = "pcileech-fwgen") -
     """Always rebuild the container image to ensure latest code is used."""
     from pcileechfwgenerator.utils.container_context import (
         find_container_build_context,
+        missing_board_ref_message,
         missing_container_build_context_message,
+        resolve_board_ref,
     )
 
     context = find_container_build_context()
@@ -1297,12 +1365,19 @@ def _ensure_container_image(runtime: str, logger, tag: str = "pcileech-fwgen") -
         )
         return False
 
+    board_ref = resolve_board_ref(context)
+    if board_ref is None:
+        log_error_safe(logger, missing_board_ref_message(context), prefix="BUILD")
+        return False
+
     try:
         log_info_safe(
             logger,
             safe_format(
-                "Building container image: {tag} (always rebuilds for consistency)",
+                "Building container image: {tag} (always rebuilds for "
+                "consistency; boards at {ref})",
                 tag=tag,
+                ref=board_ref[:12],
             ),
             prefix="BUILD",
         )
@@ -1315,6 +1390,8 @@ def _ensure_container_image(runtime: str, logger, tag: str = "pcileech-fwgen") -
                 tag,
                 "-f",
                 str(context / "Containerfile"),
+                "--build-arg",
+                f"VOLTCYCLONE_FPGA_REF={board_ref}",
                 str(context),
             ],
             cwd=context,
@@ -1343,6 +1420,7 @@ def run_container_templating(args):
     from pcileechfwgenerator.utils.container_context import (
         find_container_build_context,
         missing_container_build_context_message,
+        resolve_board_ref,
     )
 
     logger = get_logger(__name__)
@@ -1387,11 +1465,12 @@ def run_container_templating(args):
     else:  # mode == "auto"
         if not can_use_container:
             use_container = False
-        elif context is None:
+        elif context is None or resolve_board_ref(context) is None:
             log_info_safe(
                 logger,
                 "Auto mode is falling back to local mode because no usable "
-                "container build context was found.",
+                "container build context (git checkout with a pinned "
+                "voltcyclone-fpga submodule) was found.",
                 prefix="BUILD",
             )
             use_container = False
@@ -1664,6 +1743,7 @@ def run_local_templating(args):
             safe_format("Build modules not found: {err}", err=str(e)),
             prefix="BUILD",
         )
+        _report_error(e)
         return 1
 
     datastore = Path(getattr(args, "datastore", "pcileech_datastore")).resolve()
@@ -1757,6 +1837,7 @@ def run_host_vivado(args):
             safe_format("Vivado integration modules not found: {err}", err=str(e)),
             prefix="VIVADO",
         )
+        _report_error(e)
         return 1
 
     output_dir = build_output_directory(args)
@@ -1844,11 +1925,14 @@ def handle_tui(args):
             safe_format("TUI module not available: {error}", error=str(e)),
             prefix="TUI",
         )
+        _report_error(e)
         return 1
     except Exception as e:
         from pcileechfwgenerator.error_utils import log_error_with_root_cause
 
         log_error_with_root_cause(logger, "TUI failed", e)
+
+        _report_error(e)
         return 1
 
 
@@ -1917,11 +2001,14 @@ def handle_flash(args):
             safe_format("Flash module not available: {error}", error=str(e)),
             prefix="FLASH",
         )
+        _report_error(e)
         return 1
     except Exception as e:
         from pcileechfwgenerator.error_utils import log_error_with_root_cause
 
         log_error_with_root_cause(logger, "Flash failed", e)
+
+        _report_error(e)
         return 1
 
 
@@ -2046,6 +2133,7 @@ def handle_check(args):
             ),
             prefix="CHECK",
         )
+        _report_error(e)
         return 1
     except KeyboardInterrupt:
         log_info_safe(logger, "VFIO check interrupted by user", prefix="CHECK")
@@ -2054,6 +2142,8 @@ def handle_check(args):
         from pcileechfwgenerator.error_utils import log_error_with_root_cause
 
         log_error_with_root_cause(logger, "VFIO check failed", e)
+
+        _report_error(e)
         if logger.isEnabledFor(logging.DEBUG):
             import traceback
 

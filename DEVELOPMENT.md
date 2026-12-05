@@ -25,12 +25,14 @@ git submodule update --init --recursive
 
 ### Container Development
 
-The container clones `voltcyclone-fpga` during the image build, so no submodule is needed.
+The image build fetches `voltcyclone-fpga` at the commit this checkout pins, so the submodule doesn't need to be initialized, but the checkout must be a git clone (not a ZIP download).
 
 ```bash
 git clone https://github.com/voltcyclone/PCILeechFWGenerator.git
 cd PCILeechFWGenerator
-podman build -t pcileechfwgenerator:latest .
+make container   # or:
+podman build --build-arg VOLTCYCLONE_FPGA_REF=$(git rev-parse HEAD:lib/voltcyclone-fpga) \
+    -t pcileechfwgenerator:latest -f Containerfile .
 ```
 
 See [Container Builds](site/docs/container-builds.md) for details.

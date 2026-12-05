@@ -32,6 +32,12 @@ from pcileechfwgenerator.cli.container import (
 from pcileechfwgenerator.exceptions import BuildError, ConfigurationError
 
 
+@pytest.fixture(autouse=True)
+def _pinned_board_ref(monkeypatch):
+    """Keep run_build/build_image off real git; the resolver has its own tests."""
+    monkeypatch.setattr(container, "resolve_board_ref", lambda _ctx: "a" * 40)
+
+
 class DummyShell:
     def __init__(self, output="", should_raise: Exception | None = None):
         self._output = output
@@ -156,6 +162,8 @@ def test_build_image_validation_and_success(monkeypatch, tmp_path):
         "valid-name:tag-1",
         "-f",
         str(tmp_path / "Containerfile"),
+        "--build-arg",
+        f"VOLTCYCLONE_FPGA_REF={'a' * 40}",
         str(tmp_path),
     ]
     assert called["check"] is True
