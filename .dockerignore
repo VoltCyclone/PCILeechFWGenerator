@@ -5,8 +5,9 @@
 .gitmodules
 
 # Documentation and markdown files
-README.md
 *.md
+# pyproject.toml declares readme = README.md; pip install . needs it
+!README.md
 docs/
 CHANGELOG*
 CONTRIBUTING*

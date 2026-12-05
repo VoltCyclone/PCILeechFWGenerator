@@ -38,6 +38,9 @@ recursive-include src/donor_dump *.c *.h Makefile*
 recursive-include src/templates *.j2 *.md *.v *.sv
 include src/templates/sv/vendor/verilog-pcie/LICENSE
 
+# Include donor info data file
+include src/file_management/donor_info.json
+
 # Include scripts
 recursive-include src/scripts *.py
 

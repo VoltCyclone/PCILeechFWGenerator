@@ -477,10 +477,34 @@ class BuildOrchestrator:
             await self._notify_progress()
 
         try:
+            from pcileechfwgenerator.utils.container_context import (
+                find_container_build_context,
+                missing_board_ref_message,
+                missing_container_build_context_message,
+                resolve_board_ref,
+            )
+
             logger.info("Container image 'pcileechfwgenerator' not found.")
+            context = find_container_build_context()
+            if context is None:
+                raise RuntimeError(missing_container_build_context_message())
+            board_ref = resolve_board_ref(context)
+            if board_ref is None:
+                raise RuntimeError(missing_board_ref_message(context))
             logger.info("Building it now...")
             build_result = await self._run_shell(
-                "podman build -t pcileechfwgenerator:latest .", monitor=False
+                [
+                    "podman",
+                    "build",
+                    "--build-arg",
+                    f"VOLTCYCLONE_FPGA_REF={board_ref}",
+                    "-t",
+                    "pcileechfwgenerator:latest",
+                    "-f",
+                    str(context / "Containerfile"),
+                    str(context),
+                ],
+                monitor=False,
             )
 
             if build_result.returncode != 0:

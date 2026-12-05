@@ -63,14 +63,25 @@ check_container_engine() {
 # Function to build the container
 build_container() {
     print_status "Building container image: $CONTAINER_TAG"
-    
+
+    # The image fetches board files at exactly the commit this checkout pins.
+    local board_ref
+    if ! board_ref=$(git ls-tree HEAD -- ./lib/voltcyclone-fpga | awk '$1 == "160000" { print $3 }') \
+        || [ -z "$board_ref" ]; then
+        print_error "Could not read the pinned lib/voltcyclone-fpga commit."
+        print_error "Container builds need a git checkout: git clone --recurse-submodules https://github.com/VoltCyclone/PCILeechFWGenerator"
+        exit 1
+    fi
+    print_status "voltcyclone-fpga pinned at $board_ref"
+
     # Build the container with --no-cache to always rebuild
     $CONTAINER_ENGINE build \
         --no-cache \
+        --build-arg "VOLTCYCLONE_FPGA_REF=$board_ref" \
         -t "$CONTAINER_TAG" \
         -f Containerfile \
         .
-    
+
     if [ $? -eq 0 ]; then
         print_success "Container built successfully"
     else
@@ -82,21 +93,21 @@ build_container() {
 # Function to run basic tests
 run_tests() {
     print_status "Running container tests..."
-    
+
     # Test 1: Health check
     print_status "Testing health check..."
     $CONTAINER_ENGINE run --rm "$CONTAINER_TAG" python3 -c "import psutil, pydantic; print('Dependencies OK')"
-    
+
     # Test 2: Help command
     print_status "Testing help command..."
     $CONTAINER_ENGINE run --rm "$CONTAINER_TAG" --help > /dev/null
-    
+
     # Test 3: File structure
     print_status "Testing file structure..."
     $CONTAINER_ENGINE run --rm "$CONTAINER_TAG" test -f /app/src/build.py
     $CONTAINER_ENGINE run --rm "$CONTAINER_TAG" test -f /app/pcileech.py
     $CONTAINER_ENGINE run --rm "$CONTAINER_TAG" test -d /app/output
-    
+
     # Test 4: Python imports
     print_status "Testing Python imports..."
     $CONTAINER_ENGINE run --rm "$CONTAINER_TAG" python3 -c "
@@ -112,7 +123,7 @@ except ImportError as e:
     print(f'Import error: {e}')
     sys.exit(1)
 "
-    
+
     # Test 4.2: VFIO constants
     print_status "Testing VFIO constants..."
     $CONTAINER_ENGINE run --rm "$CONTAINER_TAG" python3 -c "
@@ -129,7 +140,7 @@ except Exception as e:
     print(f'VFIO constants error: {e}')
     sys.exit(1)
 "
-    
+
     # Test 4.5: Device config with YAML support
     print_status "Testing device config with YAML support..."
     $CONTAINER_ENGINE run --rm "$CONTAINER_TAG" python3 -c "
@@ -144,7 +155,7 @@ except Exception as e:
     print(f'Device config error: {e}')
     sys.exit(1)
 "
-    
+
     # Test 5: User permissions
     print_status "Testing user permissions..."
     USER_ID=$($CONTAINER_ENGINE run --rm "$CONTAINER_TAG" id -u)
@@ -153,7 +164,7 @@ except Exception as e:
     else
         print_success "Container running as non-root user (ID: $USER_ID)"
     fi
-    
+
     # Test 6: Volume mount test
     print_status "Testing volume mounts..."
     mkdir -p ./test-output
@@ -162,7 +173,7 @@ except Exception as e:
         -v ./test-output:/app/output \
         "$CONTAINER_TAG" \
         touch /app/output/test-file.txt
-    
+
     if [ -f ./test-output/test-file.txt ]; then
         print_success "Volume mount test passed"
         rm -f ./test-output/test-file.txt
@@ -171,7 +182,7 @@ except Exception as e:
         print_error "Volume mount test failed"
         exit 1
     fi
-    
+
     print_success "All tests passed!"
 }
 
@@ -179,7 +190,7 @@ except Exception as e:
 push_image() {
     print_status "Pushing image: $CONTAINER_TAG"
     $CONTAINER_ENGINE push "$CONTAINER_TAG"
-    
+
     if [ $? -eq 0 ]; then
         print_success "Image pushed successfully"
     else

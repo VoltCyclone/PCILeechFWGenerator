@@ -211,6 +211,25 @@ sudo ~/.pcileech-venv/bin/python3 -m pcileechfwgenerator.pcileech_main tui
 pcileech-sudo check --device 0000:03:00.0 --interactive
 ```
 
+### Error Reports (opt-in)
+
+Error reporting is off by default. To send an anonymous report when a run fails, pass `--report-errors` or set `PCILEECH_TELEMETRY=1`. The tool then prints a report ID that you can quote on Discord or in an issue.
+
+A report contains:
+
+- the error type and a scrubbed message, plus the scrubbed message of its underlying cause
+- stack frames as `module:function:line`
+- the tool and Python versions, distro, architecture, command, pipeline stage, board, and run mode
+- the information `help_ticket.sh` would show, as plain facts:
+  - install method, whether a venv is active, whether it ran as root or via sudo, and whether the `[tui]` extra is installed
+  - kernel version number, container runtime and version, and Vivado version
+  - whether the VFIO device exists, whether `vfio_pci` is loaded, and whether IOMMU groups exist
+  - how many boards were found, free disk space, and RAM
+- the build options as on/off values, and whether the datastore is absent, empty, partial, or holds a device context
+- where it ran from, as path shapes: your home directory becomes `~` and any folder name outside a short list of common ones becomes `<dir>`. For example, `/home/you/Downloads/PCILeechFWGenerator` is sent as `~/Downloads/PCILeechFWGenerator`.
+
+It never includes `lspci` output, log output, or literal file paths (paths are sent only as shapes like `~/<dir>/PCILeechFWGenerator`). Error messages are scrubbed of device and vendor IDs, BDFs, serials, MAC and IP addresses, hostnames and usernames before sending, and filesystem errors are reduced to their error code. Scrubbing is pattern-based, so check the preview if your errors are unusual. The reporting endpoint does not forward your IP address. To see exactly what would be sent without sending anything, set `PCILEECH_TELEMETRY=preview`. `DO_NOT_TRACK=1` always disables reporting.
+
 ## Documentation Links
 
 - [Installation Guide](https://pcileechfwgenerator.voltcyclone.info/installation)

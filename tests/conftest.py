@@ -231,3 +231,12 @@ def _pinned_host_fingerprint(monkeypatch):
     from tests.snapshot_helpers import TEST_HOST_FINGERPRINT
 
     monkeypatch.setattr(host_binding, "host_fingerprint", lambda: TEST_HOST_FINGERPRINT)
+
+
+@pytest.fixture(autouse=True)
+def _no_live_error_reports(monkeypatch):
+    """Never send real error reports from the suite.
+
+    Holds even with PCILEECH_TELEMETRY exported; test_telemetry opts back in.
+    """
+    monkeypatch.setenv("DO_NOT_TRACK", "1")
