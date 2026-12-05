@@ -7,6 +7,16 @@ from conventional-commit messages by git-cliff.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.21.0] - 2026-12-05
+
+### Documentation
+
+- Record open host-collection and device-table findings *(development)* (ffcc399)
+
+### Features
+
+- Opt-in error reports and pinned board files in container builds ([#719](https://github.com/voltcyclone/PCILeechFWGenerator/pull/719)) (18ff7cc)
+
 ## [0.20.4] - 2026-12-04
 
 ### Bug Fixes
