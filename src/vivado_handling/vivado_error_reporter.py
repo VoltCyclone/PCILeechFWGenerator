@@ -19,6 +19,7 @@ from typing import List, Optional, Tuple, Union
 from pcileechfwgenerator.string_utils import (
     log_error_safe,
     log_info_safe,
+    log_warning_safe,
     safe_format,
 )
 
@@ -820,30 +821,76 @@ class VivadoErrorReporter:
         return ansi_escape.sub("", text)
 
     def print_summary(
-        self, errors: List[VivadoError], warnings: List[VivadoError]
+        self,
+        errors: List[VivadoError],
+        warnings: List[VivadoError],
+        return_code: Optional[int] = None,
     ) -> None:
-        """Print a quick summary to console."""
+        """Log a quick build summary.
+
+        The pass/fail verdict follows the real build outcome (Vivado's
+        ``return_code``) when it is known, not just the count of logged ERROR
+        lines. Vivado logs ERROR-level messages that the build catches and
+        continues past (for example donor CONFIG params a core won't accept),
+        so a non-zero error count does not by itself mean the build failed.
+        When ``return_code`` is ``None`` the outcome is unknown and we fall
+        back to the old error-count heuristic.
+        """
         total_errors = len(errors)
         total_warnings = len(warnings)
 
-        print("\n" + "=" * 60)
-        print(self.formatter.bold("VIVADO BUILD SUMMARY"))
-        print("=" * 60)
-
-        if total_errors == 0 and total_warnings == 0:
-            print(self.formatter.success("✅ Build completed successfully!"))
+        if return_code is None:
+            failed = total_errors > 0
         else:
-            if total_errors > 0:
-                print(self.formatter.error(f"❌ {total_errors} error(s) found"))
-            if total_warnings > 0:
-                print(self.formatter.warning(f"⚠️  {total_warnings} warning(s) found"))
+            failed = return_code != 0
 
-            if total_errors > 0:
-                print(self.formatter.error("\n🚨 Build FAILED due to errors"))
+        if not failed and total_errors == 0 and total_warnings == 0:
+            log_info_safe(
+                self.logger, "Build completed successfully", prefix="VIVADO"
+            )
+            return
+
+        if total_errors > 0:
+            # "found" when they failed the build, "logged" when they were
+            # non-fatal and the build still completed.
+            noun = "found" if failed else "logged (non-fatal)"
+            log_error_safe(
+                self.logger,
+                safe_format("Errors: {count} {noun}", count=total_errors, noun=noun),
+                prefix="VIVADO",
+            )
+        if total_warnings > 0:
+            log_warning_safe(
+                self.logger,
+                safe_format("Warnings: {count}", count=total_warnings),
+                prefix="VIVADO",
+            )
+
+        if failed:
+            if return_code is None:
+                log_error_safe(
+                    self.logger, "Build FAILED due to errors", prefix="VIVADO"
+                )
             else:
-                print(self.formatter.warning("\n⚠️  Build completed with warnings"))
-
-        print("=" * 60)
+                log_error_safe(
+                    self.logger,
+                    safe_format(
+                        "Build FAILED (Vivado exited with code {code})",
+                        code=return_code,
+                    ),
+                    prefix="VIVADO",
+                )
+        elif total_errors > 0:
+            log_warning_safe(
+                self.logger,
+                "Build completed; the error-level log message(s) above were "
+                "non-fatal (the build did not abort)",
+                prefix="VIVADO",
+            )
+        else:
+            log_warning_safe(
+                self.logger, "Build completed with warnings", prefix="VIVADO"
+            )
 
 
 def create_enhanced_vivado_runner(
@@ -929,8 +976,8 @@ def run_vivado_with_error_reporting(
             errors, warnings, "Build", output_dir / "error_report.txt"
         )
 
-        # Print summary
-        reporter.print_summary(errors, warnings)
+        # Print summary (verdict follows the real exit code, not error count)
+        reporter.print_summary(errors, warnings, return_code)
 
         return return_code, report
 

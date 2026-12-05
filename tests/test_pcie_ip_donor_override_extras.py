@@ -322,6 +322,30 @@ class TestExtraEmissionMechanism:
         )
         assert 'error "PCILeechFWGenerator: mandatory donor IP override failed' in tcl
 
+    def test_suppresses_benign_config_errors_around_the_write_loop(self):
+        # The presence preflight skips an ABSENT param (12-4371), but a param
+        # that is present-but-read-only (e.g. LINK_CAP_MAX_LINK_WIDTH on Vivado
+        # 2023's pcie_7x) is listed, so the preflight can't skip it and
+        # set_property still logs [Vivado 12-4372]/[12-1342]. The override must
+        # suppress those benign IDs around the loop so the post-build reporter
+        # does not escalate a non-fatal CONFIG mismatch, then reset them.
+        tcl = generate_pcie_ip_override_tcl(_intel_donor())
+        for msg_id in ("12-4371", "12-4372", "12-1342"):
+            assert msg_id in tcl
+        suppress = tcl.index("set_msg_config -id $_pcileech_msg -suppress")
+        write_loop = tcl.index("foreach {_pcileech_k _pcileech_v}")
+        reset = tcl.index("reset_msg_config -id $_pcileech_msg -suppress")
+        abort = tcl.index(
+            'error "PCILeechFWGenerator: mandatory donor IP override failed'
+        )
+        # Suppress before the loop, reset after it, and reset before the
+        # mandatory abort so our own clear error is the only one that survives.
+        assert suppress < write_loop < reset < abort
+        # Best-effort: a version that lacks the message-config form must not
+        # abort the source, so the calls are wrapped in catch.
+        assert "catch {set_msg_config -id $_pcileech_msg -suppress}" in tcl
+        assert "catch {reset_msg_config -id $_pcileech_msg -suppress}" in tcl
+
 
 class TestClassCodeEmission:
     def test_emits_three_class_code_keys_when_set(self):

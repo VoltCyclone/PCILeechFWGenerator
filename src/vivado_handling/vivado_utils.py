@@ -264,7 +264,7 @@ def run_vivado_command(
                     "Vivado Command",
                     output_dir / "vivado_error_report.txt",
                 )
-                reporter.print_summary(errors, warnings)
+                reporter.print_summary(errors, warnings, return_code)
 
             # Create a CompletedProcess-like object
             result = subprocess.CompletedProcess(
