@@ -141,6 +141,14 @@ proc set_property {key value obj} {
  dict set ::props $key $value
 }
 proc generate_target {args} {set ::generated 1}
+# Model a core that exposes every CONFIG.* key the override writes, so its
+# list_property preflight lets each write through.
+proc list_property {obj} {
+ set fh [open override.tcl]
+ set text [read $fh]
+ close $fh
+ return [lsort -unique [regexp -all -inline {CONFIG\.\w+} $text]]
+}
 """
         + f"\nset tool_version {{{props.get('tool_version', '2026.1')}}}\n"
         + f"set ignored {{{' '.join(changes or {})}}}\nset fail_setter {int(fail_setter)}\n"

@@ -15,6 +15,7 @@ of ``vivado_error_reporter`` / ``pcileech_build_integration``, so those module
 attributes are patched directly rather than the importing module's namespace.
 """
 
+import logging
 import subprocess
 from pathlib import Path
 
@@ -694,23 +695,45 @@ class TestVivadoErrorReporter:
         assert "\033[" not in content
         assert "bad syntax" in content
 
-    def test_print_summary_failure_path(self, capsys):
+    def test_print_summary_failure_path(self, caplog):
         reporter = VivadoErrorReporter(use_colors=False)
         err = rep_mod.VivadoError(
             error_type=VivadoErrorType.SYNTAX_ERROR,
             severity=ErrorSeverity.ERROR,
             message="bad",
         )
-        reporter.print_summary([err], [])
-        captured = capsys.readouterr()
-        assert "1 error(s) found" in captured.out
-        assert "Build FAILED" in captured.out
+        with caplog.at_level(logging.INFO):
+            reporter.print_summary([err], [])
+        assert "Errors: 1 found" in caplog.text
+        assert "Build FAILED" in caplog.text
 
-    def test_print_summary_success_path(self, capsys):
+    def test_print_summary_success_path(self, caplog):
         reporter = VivadoErrorReporter(use_colors=False)
-        reporter.print_summary([], [])
-        captured = capsys.readouterr()
-        assert "Build completed successfully" in captured.out
+        with caplog.at_level(logging.INFO):
+            reporter.print_summary([], [])
+        assert "Build completed successfully" in caplog.text
+
+    def test_print_summary_nonfatal_errors_with_zero_return_code(self, caplog):
+        # Vivado exited 0 (build succeeded) but logged caught ERROR lines:
+        # the verdict must not read as a failure.
+        reporter = VivadoErrorReporter(use_colors=False)
+        err = rep_mod.VivadoError(
+            error_type=VivadoErrorType.SYNTAX_ERROR,
+            severity=ErrorSeverity.ERROR,
+            message="bad",
+        )
+        with caplog.at_level(logging.INFO):
+            reporter.print_summary([err], [], return_code=0)
+        assert "Build FAILED" not in caplog.text
+        assert "non-fatal" in caplog.text
+        assert "Errors: 1 logged (non-fatal)" in caplog.text
+
+    def test_print_summary_failed_with_exit_code(self, caplog):
+        # Non-zero exit code is a failure even if no ERROR lines were parsed.
+        reporter = VivadoErrorReporter(use_colors=False)
+        with caplog.at_level(logging.INFO):
+            reporter.print_summary([], [], return_code=1)
+        assert "Build FAILED (Vivado exited with code 1)" in caplog.text
 
 
 # ══════════════════════════════════════════════════════════════════
