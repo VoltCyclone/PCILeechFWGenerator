@@ -58,7 +58,7 @@ Out of scope:
 - Requests to remove the offline-build warnings, the risk-acceptance prompt or
   the collecting-host lock on captures. These are deliberate safeguards for
   builds from unverified captures, documented in
-  [docs/development/OFFLINE_CAPTURE.md](docs/development/OFFLINE_CAPTURE.md);
+  [Offline Captures](https://pcileechfwgenerator.voltcyclone.info/offline-captures);
   the lock is known not to be tamper-proof.
 
 [advisories]: https://github.com/VoltCyclone/PCILeechFWGenerator/security/advisories/new
