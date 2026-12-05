@@ -100,7 +100,11 @@ docs/plans/
 # Personal editor / agent environment (keep local, never commit)
 .mcp.json
 .vscode/
-.agents/
+.agents/*
+# Exception: the committed Codex skill symlink -> ../../.claude/skills/...
+!.agents/skills/
+.agents/skills/*
+!.agents/skills/vivado-log-analyzer
 .codex/
 .remember/
 .superpowers/
