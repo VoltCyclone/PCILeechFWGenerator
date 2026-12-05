@@ -290,12 +290,14 @@ def generate_pcie_ip_override_tcl(
     extra_lines = _format_extra_config_lines(extra) if extra is not None else []
 
     # Apply each property individually under catch rather than one atomic
-    # set_property -dict: the 7-series core renames/removes some parameters
-    # between Vivado versions (e.g. 2026.1 drops DSN_HEX1/2 and
-    # LINK_CAP_MAX_LINK_SPEED/WIDTH), and an atomic dict aborts the whole
-    # override — including the critical donor IDs — on the first unknown key.
-    # The optional block only warns about parameters this core version does not
-    # expose; the identity block above aborts.
+    # set_property -dict: the CONFIG.* names a core exposes vary by IP version
+    # and between cores (pcie_7x vs UltraScale pcie4), and an atomic dict aborts
+    # the whole override — including the critical donor IDs — on the first name
+    # the core doesn't define. The loop below also preflights each key against
+    # the IP's own property list, so an optional field this core version doesn't
+    # expose is left at its default silently instead of making Vivado log an
+    # ERROR; an absent mandatory field still aborts, and the identity block
+    # above is mandatory.
     id_block = "\n".join(f"        {line}" for line in id_lines)
     extra_block = "\n".join(f"        {line}" for line in extra_lines)
     check_block = "\n".join(
@@ -351,13 +353,33 @@ def generate_pcie_ip_override_tcl(
         "set _pcileech_expected [dict create]\n"
         "set _pcileech_failed {}\n"
         "set _pcileech_id_failed {}\n"
+        "set _pcileech_skipped {}\n"
+        "# A set_property on a CONFIG.* name the core doesn't define makes Vivado\n"
+        "# print ERROR [Vivado 12-4371/12-1342]; the catch keeps it non-fatal,\n"
+        "# but the log reads as a failure and the post-build reporter escalates\n"
+        "# it. Preflight each key against the IP's own property list: an absent\n"
+        "# optional field is left at its default quietly, an absent mandatory\n"
+        "# field aborts (e.g. pcie_7x exposes LINK_CAP_MAX_LINK_SPEED/WIDTH only\n"
+        "# as generated read-only parameters and has no DSN_HEX1/2 at all, so\n"
+        "# these four are left at the IP default rather than logged as errors).\n"
+        "set _pcileech_ip_props [list_property $_pcileech_ip]\n"
         "# Identity first, then the donor fields in emission order. Mandatory\n"
-        "# setter failures abort; optional / version-variant fields only warn.\n"
+        "# setter failures abort; optional fields the core doesn't expose are\n"
+        "# skipped (INFO), and optional setter failures only warn.\n"
         "foreach {_pcileech_k _pcileech_v} {\n"
         f"{id_block}\n"
         f"{extra_block}\n"
         "} {\n"
         "    dict set _pcileech_expected $_pcileech_k $_pcileech_v\n"
+        "    if {[lsearch -exact $_pcileech_ip_props $_pcileech_k] < 0} {\n"
+        "        if {[dict exists $_pcileech_required $_pcileech_k]} {\n"
+        "            lappend _pcileech_id_failed "
+        '"$_pcileech_k (not exposed by this IP)"\n'
+        "        } else {\n"
+        "            lappend _pcileech_skipped $_pcileech_k\n"
+        "        }\n"
+        "        continue\n"
+        "    }\n"
         "    if {[catch {set_property $_pcileech_k $_pcileech_v "
         "$_pcileech_ip} _pcileech_err]} {\n"
         "        if {[dict exists $_pcileech_required $_pcileech_k]} {\n"
@@ -366,6 +388,11 @@ def generate_pcie_ip_override_tcl(
         '            lappend _pcileech_failed "$_pcileech_k ($_pcileech_err)"\n'
         "        }\n"
         "    }\n"
+        "}\n"
+        "if {[llength $_pcileech_skipped] > 0} {\n"
+        '    puts "INFO: PCILeechFWGenerator donor override left '
+        "[llength $_pcileech_skipped] field(s) at the IP default (not exposed "
+        'by this core version): [join $_pcileech_skipped {, }]"\n'
         "}\n"
         "if {[llength $_pcileech_failed] > 0} {\n"
         '    puts "WARNING: PCILeechFWGenerator donor override skipped '

@@ -243,10 +243,10 @@ class TestExtraEmissionMechanism:
 
     def test_applies_properties_resiliently_not_atomically(self):
         # Each CONFIG.* is applied under its own catch, not as one atomic
-        # set_property -dict. The 7-series core renames/removes parameters
-        # between Vivado versions (2026.1 drops DSN_HEX1/2 and
-        # LINK_CAP_MAX_LINK_SPEED/WIDTH); an atomic dict would abort the whole
-        # override — losing the donor IDs — on the first unknown key.
+        # set_property -dict. The CONFIG.* names a core exposes vary by IP
+        # version and between cores, so an atomic dict would abort the whole
+        # override — losing the donor IDs — on the first name the core doesn't
+        # define.
         tcl = generate_pcie_ip_override_tcl(_intel_donor())
         assert "set_property -dict" not in tcl
         assert "catch {set_property" in tcl
@@ -277,6 +277,50 @@ class TestExtraEmissionMechanism:
         extra_idx = tcl.index("CONFIG.Class_Code_Base")
         err_idx = tcl.index("refusing to build firmware with stock Xilinx IDs")
         assert id_idx < extra_idx < err_idx
+
+    def test_preflights_each_key_against_the_ip_property_list(self):
+        # The hard pcie_7x core exposes neither LINK_CAP_MAX_LINK_SPEED/WIDTH
+        # nor DSN_HEX1/2. Setting a name the core doesn't define makes Vivado
+        # log ERROR [Vivado 12-4371/12-1342], which the post-build reporter
+        # then escalates even though the catch keeps it non-fatal. The override
+        # must skip a property the IP doesn't list rather than attempt it.
+        extra = DonorPCIeIPConfig(
+            class_code=0x020000,
+            bar_aperture_size=0x1000,
+            bar_is_memory=True,
+            link_speed=3,
+            link_width=1,
+            dsn_value=0x0102030405060708,
+        )
+        tcl = generate_pcie_ip_override_tcl(_intel_donor(), extra=extra)
+        # The IP's own property list is read once and consulted per key.
+        assert "list_property $_pcileech_ip" in tcl
+        assert "lsearch -exact $_pcileech_ip_props $_pcileech_k" in tcl
+
+    def test_absent_optional_key_is_skipped_quietly_not_set(self):
+        # An optional field the core doesn't expose lands on the skipped list
+        # (INFO, left at default), never the mandatory-abort path.
+        tcl = generate_pcie_ip_override_tcl(_intel_donor())
+        skip_branch = tcl.index("lappend _pcileech_skipped")
+        guard = tcl.index("lsearch -exact $_pcileech_ip_props")
+        continue_idx = tcl.index("continue", skip_branch)
+        # The skip is inside the preflight guard and short-circuits with
+        # continue, so set_property never runs for an absent optional key.
+        assert guard < skip_branch < continue_idx
+        assert 'puts "INFO: PCILeechFWGenerator donor override left' in tcl
+
+    def test_absent_mandatory_key_still_aborts(self):
+        # A mandatory identity key the IP doesn't list must feed the fatal
+        # list, not be silently skipped — the build must never ship stock IDs.
+        tcl = generate_pcie_ip_override_tcl(_intel_donor())
+        # Inside the preflight guard, the mandatory branch records a fatal.
+        guard_idx = tcl.index("lsearch -exact $_pcileech_ip_props")
+        tail = tcl[guard_idx:]
+        assert (
+            'lappend _pcileech_id_failed "$_pcileech_k (not exposed by this IP)"'
+            in tail
+        )
+        assert 'error "PCILeechFWGenerator: mandatory donor IP override failed' in tcl
 
 
 class TestClassCodeEmission:
@@ -399,8 +443,10 @@ class TestLinkCapEmission:
 
     def test_none_emits_neither(self):
         tcl = generate_pcie_ip_override_tcl(_intel_donor(), extra=DonorPCIeIPConfig())
-        assert "LINK_CAP_MAX_LINK_SPEED" not in tcl
-        assert "LINK_CAP_MAX_LINK_WIDTH" not in tcl
+        # Assert on the emitted CONFIG.* setter, not the bare name — the
+        # preflight comment mentions these parameters by name.
+        assert "CONFIG.LINK_CAP_MAX_LINK_SPEED" not in tcl
+        assert "CONFIG.LINK_CAP_MAX_LINK_WIDTH" not in tcl
 
 
 class TestMsixBundleEmission:
@@ -592,8 +638,10 @@ class TestDsnEmission:
 
     def test_none_emits_nothing(self):
         tcl = generate_pcie_ip_override_tcl(_intel_donor(), extra=DonorPCIeIPConfig())
-        assert "DSN_HEX1" not in tcl
-        assert "DSN_HEX2" not in tcl
+        # Assert on the emitted CONFIG.* setter, not the bare name — the
+        # preflight comment mentions these parameters by name.
+        assert "CONFIG.DSN_HEX1" not in tcl
+        assert "CONFIG.DSN_HEX2" not in tcl
 
 
 _FAKE_GENERATE_PROJECT = textwrap.dedent("""\
