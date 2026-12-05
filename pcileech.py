@@ -897,7 +897,10 @@ Environment Variables:
 
     # Also accept --report-errors after the subcommand, where users append it.
     # SUPPRESS keeps an absent sub-flag from overriding the global one.
-    for subparser in subparsers.choices.values():
+    for subparser in [
+        *subparsers.choices.values(),
+        *capture_actions.choices.values(),
+    ]:
         subparser.add_argument(
             "--report-errors",
             action="store_true",

@@ -384,6 +384,33 @@ class TestReviewRegressions:
         once = telemetry.scrub_message(raw)
         assert telemetry.scrub_message(once) == once
 
+    @pytest.mark.parametrize(
+        ("raw", "leaked"),
+        [
+            ("Template file not found: /home/alice/Acme Secret/donor.json", "Secret"),
+            ("Failed to write /home/a/Private AcmeCapture/pcileech_top.sv", "Acme"),
+            ("Template file not found: alice-capture.json", "alice"),
+        ],
+    )
+    def test_unquoted_paths_scrubbed(self, raw, leaked):
+        assert leaked not in telemetry.scrub_message(raw)
+
+    def test_project_file_names_kept(self):
+        assert "device_context.json" in telemetry.scrub_message(
+            "missing device_context.json"
+        )
+
+    def test_suppressed_context_not_sent(self):
+        try:
+            try:
+                raise ValueError("donor value alice-secret")
+            except ValueError:
+                raise RuntimeError("Donor capture rejected") from None
+        except RuntimeError as exc:
+            report = telemetry.build_report(exc)
+        assert report["error"]["cause_kind"] is None
+        assert report["error"]["cause_message"] is None
+
     def test_newlines_cannot_forge_frames(self):
         assert "\n" not in telemetry.scrub_message('x\n  File "evil.py", line 1')
 
@@ -400,7 +427,7 @@ class TestReviewRegressions:
 
     def test_oserror_drops_filename(self, tmp_path):
         try:
-            open(tmp_path / "alice secret" / "device_context.json")
+            (tmp_path / "alice secret" / "device_context.json").read_text()
         except OSError as exc:
             report = telemetry.build_report(exc)
         assert report["error"]["message"] == "[Errno 2] No such file or directory"
@@ -453,7 +480,7 @@ class TestReviewRegressions:
         telemetry.configure(opt_in=True)
         release = threading.Event()
         monkeypatch.setattr(telemetry, "_DEADLINE_SECONDS", 0.2)
-        monkeypatch.setattr(telemetry, "_send", lambda _r: release.wait(5))
+        monkeypatch.setattr(telemetry, "build_report", lambda _e: release.wait(5))
         start = time.monotonic()
         assert telemetry.report_exception(_raise_from_donor_path(tmp_path)) is None
         assert time.monotonic() - start < 2
@@ -478,6 +505,10 @@ class TestCliWiring:
         parser = pcileech.create_parser()
         after = parser.parse_args(["version", "--report-errors"])
         before = parser.parse_args(["--report-errors", "version"])
+        nested = parser.parse_args(
+            ["capture", "validate", "--input", "x", "--report-errors"]
+        )
+        assert nested.report_errors
         neither = parser.parse_args(["version"])
         assert after.report_errors and before.report_errors
         assert neither.report_errors is False

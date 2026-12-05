@@ -96,6 +96,19 @@ _HOST_SUFFIXES = (
 _NAME_KEYWORDS = r"host(?:name)?|user(?:name)?|login|owner|node|machine|computer"
 _SERIAL_KEYWORDS = r"serial(?:\s+number)?|s/n|sn|dsn|uuid|guid|asset(?:\s+tag)?"
 _HEXCHAR = r"0-9a-f"
+_KNOWN_FILES = frozenset(
+    {
+        "device_context.json",
+        "msix_data.json",
+        "donor_info.json",
+        "build_all.tcl",
+        "pcileech_top.sv",
+        "pcileech.py",
+        "Containerfile",
+        "pyproject.toml",
+        "vivado.log",
+    }
+)
 
 # Order matters: broad shapes (quoted paths, URLs, emails, paths, named
 # values) run before the narrow hex rules, so a path containing a BDF becomes
@@ -103,7 +116,7 @@ _HEXCHAR = r"0-9a-f"
 # than \b because IDs are routinely glued with "_" (pci_0000_03_00_0,
 # vendor_10de, VEN_10EC), which \b treats as part of the word.
 # The Worker (src/validate.ts) applies the same list; change both together.
-_SCRUB_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+_SCRUB_RULES: tuple[tuple[re.Pattern[str], Any], ...] = (
     # A quoted span that looks like a file path, spaces and all.
     (
         re.compile(
@@ -115,9 +128,24 @@ _SCRUB_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (re.compile(r"\b[a-z][a-z0-9+.-]{0,15}://\S+", re.I), "<url>"),
     (re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63})+"), "<email>"),
+    # An unquoted path with spaces: from the first "/" to the last
+    # "/name.ext" on the line ("/home/a/Private Lab/x.sv" is one <path>).
+    (
+        re.compile(
+            rf"(?:~|\.{{1,2}})?/[^'\"\n]{{0,512}}?/[^\s'\"/]+\.(?:{_FILE_EXTENSIONS})\b",
+            re.I,
+        ),
+        "<path>",
+    ),
     (re.compile(r"(?:~|\.{1,2})?/[^\s'\",:;)\]]+"), "<path>"),
     (re.compile(r"\b[\w.-]+/[^\s'\",:;)\]]+"), "<path>"),
     (re.compile(r"\b[A-Za-z]:\\[^'\"\n]*"), "<path>"),
+    # Bare file names can carry a user's naming ("alice-capture.json"); keep
+    # only the project's own file names, which matter for triage.
+    (
+        re.compile(rf"(?<![\w<.-])[\w.-]+\.(?:{_FILE_EXTENSIONS})\b", re.I),
+        lambda m: m.group(0) if m.group(0) in _KNOWN_FILES else "<file>",
+    ),
     # Keyword rules need a real separator and skip placeholders, so running
     # the scrubber twice (client, then Worker) changes nothing.
     (
@@ -195,7 +223,7 @@ _SCRUB_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     # happen to be hex ("face", "dead") survive.
     (
         re.compile(
-            rf"(?<![0-9a-z])(?=[{_HEXCHAR}]{{0,3}}\d)[{_HEXCHAR}]{{4}}(?![0-9a-z])",
+            rf"(?<![0-9a-z])(?=[{_HEXCHAR}]{{0,3}}\d)(?!20\d\d\.\d)[{_HEXCHAR}]{{4}}(?![0-9a-z])",
             re.I,
         ),
         "<hex>",
@@ -678,7 +706,9 @@ def _known_board() -> Optional[str]:
 
 def build_report(exc: BaseException) -> dict[str, Any]:
     """Assemble the allowlisted report from the exception and local probes."""
-    cause = exc.__cause__ or exc.__context__
+    # "raise ... from None" hides the context on purpose (it can hold donor
+    # values, e.g. pydantic errors), so only follow context when it's shown.
+    cause = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
     os_id, os_version = _os_release()
     arch = platform.machine()
     return {
@@ -729,7 +759,8 @@ def _send(report: dict[str, Any]) -> Optional[str]:
             "User-Agent": f"pcileechfwgenerator/{report['version']}",
         },
     )
-    with urllib.request.urlopen(  # nosec B310
+    # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected
+    with urllib.request.urlopen(  # nosec B310 - https enforced in _endpoint
         request, timeout=_TIMEOUT_SECONDS
     ) as response:
         if response.status != 202:
@@ -739,8 +770,11 @@ def _send(report: dict[str, Any]) -> Optional[str]:
     return report_id if isinstance(report_id, str) and len(report_id) <= 64 else None
 
 
-def _send_with_deadline(report: dict[str, Any]) -> tuple[Optional[str], str]:
-    """Send on a daemon thread; give up after _DEADLINE_SECONDS.
+def _send_with_deadline(exc: BaseException) -> tuple[Optional[str], str]:
+    """Build and send the report on a daemon thread; stop after _DEADLINE_SECONDS.
+
+    Building is inside the deadline too: its probes touch disks and run
+    podman/vivado, any of which can hang.
 
     Returns (report_id, failure_kind). A hung send is abandoned, not joined:
     the daemon thread dies with the process.
@@ -749,7 +783,7 @@ def _send_with_deadline(report: dict[str, Any]) -> tuple[Optional[str], str]:
 
     def run() -> None:
         try:
-            outcome["id"] = _send(report)
+            outcome["id"] = _send(build_report(exc))
         except Exception as error:  # noqa: BLE001 - reported as a kind only
             outcome["failure"] = type(error).__name__
 
@@ -792,11 +826,10 @@ def report_exception(exc: BaseException) -> Optional[str]:
                     "what would be sent).",
                 )
             return None
-        report = build_report(exc)
         if _env_setting() == "preview":
-            print(json.dumps(report, indent=2), file=sys.stderr)
+            print(json.dumps(build_report(exc), indent=2), file=sys.stderr)
             return None
-        report_id, failure = _send_with_deadline(report)
+        report_id, failure = _send_with_deadline(exc)
         if report_id:
             _log_quietly(
                 log_info_safe,
