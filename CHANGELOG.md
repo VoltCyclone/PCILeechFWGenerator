@@ -7,11 +7,21 @@ from conventional-commit messages by git-cliff.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.21.2] - 2026-12-05
+
+### Documentation
+
+- Replace internal AI notes with customer-facing docs ([#721](https://github.com/voltcyclone/PCILeechFWGenerator/pull/721)) (b35ef95)
+
 ## [0.21.1] - 2026-12-05
 
 ### Bug Fixes
 
 - Stop the donor IP override from making working builds look failed ([#720](https://github.com/voltcyclone/PCILeechFWGenerator/pull/720)) (8235050)
+
+### Documentation
+
+- Release v0.21.1 *(changelog)* (2c4e27b)
 
 ## [0.21.0] - 2026-12-05
 
