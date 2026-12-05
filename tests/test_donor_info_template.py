@@ -597,7 +597,7 @@ class TestDonorInfoTemplateGenerator:
 class TestNoRealExampleIds:
     """Guard against real-looking vendor/device IDs leaking into the template.
 
-    The project rejects synthetic/placeholder donor data (AGENTS.md). Example
+    The project rejects synthetic/placeholder donor data (CONTRIBUTING.md). Example
     IDs in user-fillable comments are a copy-paste hazard: a user could paste a
     real-looking ``0x8086``/``0x10DE`` straight in and ship plausible-but-fake
     firmware. Placeholders must be obviously-fake (``0xXXXX`` / ``<...>``).

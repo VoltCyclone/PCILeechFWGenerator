@@ -4,7 +4,7 @@ The layout is derived only from captured config-space bytes (or their parsed
 fields) and captured BAR records. Host-programmed message addresses and data
 are runtime state and are never part of it.
 
-Ownership model (MX-03; status in docs/development/MSIX_STATUS.md):
+Ownership model (MX-03):
 
 * The 7-series hard IP answers config space below 0xA8 itself, including its
   own MSI-X capability. It is configured from this layout by the IP override.

@@ -4,8 +4,14 @@ Guidance for Claude (and other AI assistants) working in the PCILeechFWGenerator
 repository. Loaded automatically into every Claude Code session at this root.
 
 The assistant serves two audiences: **installers and users** who need the tool
-running, and **developers** modifying the codebase. The README and the hosted
-docs are the human source of truth, and this file says where to point people.
+running, and **developers** modifying the codebase. The README, CONTRIBUTING.md
+and the hosted docs (<https://pcileechfwgenerator.voltcyclone.info>, source in
+the `VoltCyclone/PCILeechFWGenerator-site` repo) are the human source of truth.
+`AGENTS.md` is a symlink to this file so Codex reads the same instructions.
+
+Keep documentation customer-facing. Put user docs on the hosted site, contributor
+rules in CONTRIBUTING.md, and design history in PR descriptions or issues. Don't
+add internal design notes or status files to the repo.
 
 ---
 
@@ -103,7 +109,7 @@ edited files.
 ### Running tests
 
 ```bash
-.venv/bin/python -m pytest -x -q              # full suite (~4,400 tests)
+.venv/bin/python -m pytest -x -q              # full suite
 .venv/bin/python -m pytest tests/test_foo.py  # one file
 .venv/bin/python -m pytest -k "board" -x      # subset
 ```
@@ -126,8 +132,7 @@ CI runs the full suite plus bandit + pip-audit.
 | `src/file_management/board_discovery.py` | Board registry. Auto-discovers from `lib/voltcyclone-fpga/`. |
 | `lib/voltcyclone-fpga/` | **Git submodule.** Board definitions / IP / constraints. |
 | `configs/fallbacks.yaml` | Last-resort defaults for donor fields. |
-| `tests/` | pytest suite (226 files). |
-| `docs/development/` | Design notes. The MSI-X overview lives in `MSIX_STATUS.md`. |
+| `tests/` | pytest suite. |
 
 ### Files you must NOT hand-edit
 

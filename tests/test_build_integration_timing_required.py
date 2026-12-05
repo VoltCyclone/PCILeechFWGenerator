@@ -1,6 +1,6 @@
 """The generated build-integration module must require real timing data.
 
-Timing parameters come from the collected donor profile (AGENTS.md: no
+Timing parameters come from the collected donor profile (CONTRIBUTING.md: no
 fallbacks for timing). The generated ``TimingConfig`` therefore has no field
 defaults, and ``create_build_config`` raises ``ValueError`` when any timing key
 is missing rather than silently inventing one.

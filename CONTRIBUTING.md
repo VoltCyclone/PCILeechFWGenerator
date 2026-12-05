@@ -1,138 +1,82 @@
-# Contributing to PCILeech Firmware Generator
+# Contributing
 
-[![PyPI version](https://badge.fury.io/py/pcileechfwgenerator.svg)](https://badge.fury.io/py/pcileechfwgenerator)
-[![Python Support](https://img.shields.io/pypi/pyversions/pcileechfwgenerator.svg)](https://pypi.org/project/pcileechfwgenerator/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+Thanks for helping improve PCILeech Firmware Generator. This guide covers reporting issues, setting up a development environment, and submitting changes. Participation is governed by the [Code of Conduct](CODE_OF_CONDUCT.md).
 
-This document covers how to report issues, set up a development environment, and submit changes. Setup details and make targets are in [DEVELOPMENT.md](DEVELOPMENT.md).
+## Reporting issues
 
-## Code of Conduct
+Use the [issue templates](https://github.com/VoltCyclone/PCILeechFWGenerator/issues/new/choose).
 
-Participation is governed by the [Code of Conduct](CODE_OF_CONDUCT.md).
+- **Bugs:** include the exact command, the full error output, expected versus actual behavior, and your hardware. From a source checkout, run `help_ticket.sh` and attach its output after removing anything you don't want public (it includes your hostname and `lspci` list).
+- **Feature requests:** describe the use case and the change you'd like.
+- **Questions:** ask on [Discord](https://discord.gg/dwQfMNsb7W).
+- **Security issues:** follow [SECURITY.md](SECURITY.md). Never open a public issue.
 
-## Getting Started
+Don't post device serials, UUIDs or donor dumps in public reports.
 
-### Prerequisites
+## Development setup
 
-- Python 3.11 or newer
-- Git
-- Linux (required for VFIO and PCIe operations)
-- Podman or Docker (optional, for container Stage 2)
-- Vivado (optional, for Stage 3)
-
-### Setup
+You can edit and test on any OS, but collecting from a donor and running the full pipeline needs Linux with VFIO.
 
 ```bash
-git clone --recurse-submodules https://github.com/<you>/PCILeechFWGenerator.git
+git clone --recurse-submodules https://github.com/voltcyclone/PCILeechFWGenerator.git
 cd PCILeechFWGenerator
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 pre-commit install
 pre-commit install --hook-type commit-msg
-python -m pytest -x -q
 ```
 
-## Reporting Issues
+Board definitions live in the `lib/voltcyclone-fpga` submodule. If you cloned without `--recurse-submodules`, run `git submodule update --init --recursive`. Changes to board files belong in [voltcyclone-fpga](https://github.com/VoltCyclone/voltcyclone-fpga); this repo then bumps the submodule pointer.
 
-Use the issue templates. Run `help_ticket.sh` and include its output in bug reports.
-
-- **Bug reports:** environment, exact command, full error output, expected versus actual behavior, and the hardware involved.
-- **Feature requests:** the use case, the proposed solution, and alternatives considered.
-- **Questions and open-ended ideas:** ask in the [support Discord](https://discord.gg/dwQfMNsb7W).
-- **Security issues:** follow [SECURITY.md](SECURITY.md). Never open a public issue.
-
-Do not include UUIDs, device serials, or donor dumps in public reports.
-
-## Development Workflow
-
-### Branches
-
-- `main`: the stable branch, and the base for all pull requests.
-- `feature/<name>`, `fix/<name>`, `docs/<name>`: working branches.
-
-### Making Changes
-
-1. Create a branch from `main`.
-2. Make the change and add tests for new behavior.
-3. Run the relevant tests, then the full suite:
-
-   ```bash
-   python -m pytest tests/test_specific_module.py
-   python -m pytest -x -q
-   python -m pytest -n auto
-   python -m pytest -m "not slow and not hardware"
-   ```
-
-4. Commit with a conventional message.
-
-### Commit Messages
-
-Commits follow the conventional format. `git-cliff` builds `CHANGELOG.md` from them, so do not edit the changelog by hand.
-
-```
-<type>(<scope>): <description>
-
-[optional body]
-```
-
-Types: `feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`.
-
-```
-feat(tui): add real-time build progress monitoring
-fix(build): resolve SystemVerilog generation error for network devices
-docs(readme): update installation instructions for TUI
-```
-
-## Testing
-
-Tests live in `tests/` and use pytest. Shared fixtures are in `tests/conftest.py`, end-to-end tests in `tests/e2e/`, and sysfs fixtures in `tests/mock_sysfs/`.
-
-- Test individual functions and complete workflows.
-- Mock external dependencies with `pytest-mock`.
-- Cover error conditions and boundary cases.
-- Do not use placeholder donor IDs such as `0xDEAD` or `0xBEEF` in generation paths.
-
-## Code Style
-
-- Black with line length 88, and isort with the Black profile.
-- flake8 and mypy must pass (`make lint`).
-- Type hints on all public functions.
-- Google-style docstrings.
-- `logger = get_logger(__name__)` from `src/log_config`, and the `log_*_safe` helpers for any log line that includes donor data.
-- No `shell=True` in subprocess calls.
+To build the Stage 2 container image (the checkout must be a git clone, not a ZIP):
 
 ```bash
-make format
-make lint
+make container
 ```
 
-Pre-commit runs Black, isort, flake8, mypy, Bandit, pydocstyle, Prettier, the conventional-commit check, and the template, safe-logging, and test-import hooks.
+## Tests and checks
 
-## Submitting Changes
+```bash
+make test          # full suite with coverage
+make test-unit     # unit tests only
+make test-fast     # skip slow tests
+python -m pytest tests/test_foo.py -x   # one file
+python -m pytest -n auto                # parallel
 
-1. Update documentation affected by the change.
-2. Add tests.
-3. Run the full test suite.
-4. Open a pull request using the template in `.github/PULL_REQUEST_TEMPLATE.md`. Flag changes that touch firmware generation, VFIO, or the build pipeline in its risk section.
+make lint          # flake8 + mypy
+make format        # black + isort
+make security      # bandit + dependency audit
+make sv-lint       # SystemVerilog declaration-order lint
+make check-templates-strict   # every Jinja2 variable must be defined
+```
 
-CI runs tests, lint, and security scans. A maintainer reviews the change, and at least one approval is required before merge.
+Tests marked `hardware` are skipped in CI. Run `make help` for every target.
+
+## Code rules
+
+- Black and isort (line length 88), flake8 and mypy clean. Type hints and Google-style docstrings on public functions.
+- Log with `logger = get_logger(__name__)` from `src/log_config`, and use the `log_*_safe` helpers from `src/string_utils` for any line that includes donor data.
+- Never use `shell=True` in subprocess calls.
+- Never add placeholder donor IDs (`0xDEAD`, `0xBEEF`, `0x1234`, `0xFFFF`, or real IDs used as defaults) to templates or rendering code. Donor identity and timing values must come from the collected profile, so don't add fallbacks for them in `configs/fallbacks.yaml`.
+- In SystemVerilog templates, end every `case` with `default:` and declare `genvar` outside generate blocks.
+- When adding a template, declare its variables in `src/templating/template_context_validator.py`, and prefer explicit defaults over `is defined` checks.
+- Use Pydantic models for structured donor data. Check `src/device_clone/` for an existing model first.
+
+## Submitting changes
+
+1. Branch from `main`.
+2. Add tests for new behavior and run the suite.
+3. Use conventional commit messages (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`). `git-cliff` builds `CHANGELOG.md` from them, so don't edit the changelog by hand.
+4. Open a pull request using the template. Flag changes that touch firmware generation, VFIO or the build pipeline in its risk section.
+
+CI runs tests, lint and security scans, and a maintainer approval is required to merge.
 
 ## Releases
 
-Versions follow semantic versioning and come from git tags through `setuptools-scm`. There is no version file to edit.
+Versions come from git tags through `setuptools-scm`; there is no version file to edit. Maintainers release with:
 
 ```bash
 make release VERSION=X.Y.Z
 ```
 
-The target regenerates `CHANGELOG.md` with `git-cliff`, commits it, tags `vX.Y.Z`, and pushes. The `release.yml` workflow then builds the sdist and wheel, attests provenance, generates release notes from `cliff.toml`, and publishes to PyPI. Tags containing `alpha`, `beta`, or `rc` go to TestPyPI.
-
-## Getting Help
-
-- [GitHub Issues](https://github.com/voltcyclone/PCILeechFWGenerator/issues) for bugs and concrete proposals
-- [Discord](https://discord.gg/dwQfMNsb7W) for questions
-- `docs/development/` for design notes, starting with [MSIX_STATUS.md](docs/development/MSIX_STATUS.md)
-
-## Disclaimer
-
-This tool is intended for educational research and legitimate PCIe development only. Users are responsible for complying with all applicable laws. The authors assume no liability for misuse of this software.
+This regenerates the changelog, tags `vX.Y.Z` and pushes. The release workflow then publishes to PyPI (tags containing `alpha`, `beta` or `rc` go to TestPyPI).

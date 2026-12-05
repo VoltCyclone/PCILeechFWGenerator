@@ -1,6 +1,6 @@
 """Tests for the synthetic/placeholder donor-ID rejection helper.
 
-The project rejects synthetic donor data (AGENTS.md). The fail-fast guards
+The project rejects synthetic donor data (CONTRIBUTING.md). The fail-fast guards
 historically only caught missing/zero IDs; ``is_placeholder_donor_id`` closes
 the gap for populated-but-fabricated *pairs* (e.g. the generic fallback
 0x8086:0x1234) without rejecting a vendor on its own. Only purely synthetic

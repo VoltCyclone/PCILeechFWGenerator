@@ -1,7 +1,7 @@
 # Vendored: verilog-pcie `pcie_msix.v`
 
 MSI-X table/PBA storage and interrupt message generation, used by the MSI-X
-subsystem summarized in `docs/development/MSIX_STATUS.md`.
+subsystem described at <https://pcileechfwgenerator.voltcyclone.info/msix-and-requester>.
 
 | Item | Value |
 | --- | --- |
