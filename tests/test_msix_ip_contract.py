@@ -99,6 +99,11 @@ proc get_property {key obj} {
     return $::props($key)
 }
 proc generate_target {args} { set ::generated 1 }
+# Model a core that exposes every CONFIG.* key the fragment writes, so the
+# donor override's list_property preflight lets each write through.
+proc list_property {obj} {
+    return [lsort -unique [regexp -all -inline {CONFIG\.\w+} $::fragment]]
+}
 """
 
 
