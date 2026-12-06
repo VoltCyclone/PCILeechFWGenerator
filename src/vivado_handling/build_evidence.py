@@ -315,11 +315,12 @@ def write_build_manifest(
     return target
 
 
-def verify_build_manifest(script: Path) -> None:
+def verify_build_manifest(script: Path) -> BuildInputManifest:
     """Verify the manifest accompanying a generated project entry point."""
     path = script.parent / "build_inputs.json"
     manifest = BuildInputManifest.model_validate_json(path.read_text())
     manifest.verify(script.parent)
+    return manifest
 
 
 def record_build_success(script: Path) -> None:

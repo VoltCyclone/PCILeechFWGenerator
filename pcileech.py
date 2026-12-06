@@ -625,14 +625,7 @@ Environment Variables:
         action="store_true",
         help="Skip automatic requirements checking",
     )
-    parser.add_argument(
-        "--report-errors",
-        action="store_true",
-        help=(
-            "Send an anonymous error report if this run fails (opt-in; no "
-            "device IDs, paths or hostnames). Same as PCILEECH_TELEMETRY=1."
-        ),
-    )
+    _add_error_reporting_flags(parser, default=False)
 
     # Auto-detect command from script name for console scripts
     auto_command = None
@@ -895,29 +888,38 @@ Environment Variables:
     if auto_command and not any(arg in sys.argv for arg in subparsers.choices):
         parser.set_defaults(command=auto_command)
 
-    # Also accept --report-errors after the subcommand, where users append it.
-    # SUPPRESS keeps an absent sub-flag from overriding the global one.
+    # Accept these flags at any command level without overriding a parent flag.
     for subparser in [
         *subparsers.choices.values(),
         *capture_actions.choices.values(),
     ]:
-        subparser.add_argument(
-            "--report-errors",
-            action="store_true",
-            default=argparse.SUPPRESS,
-            help="Send an anonymous error report if this run fails (opt-in).",
-        )
+        _add_error_reporting_flags(subparser, default=argparse.SUPPRESS)
 
     return parser
 
 
+def _add_error_reporting_flags(parser, *, default) -> None:
+    parser.add_argument(
+        "--report-errors",
+        action="store_true",
+        default=default,
+        help="Compatibility flag. Anonymous error reporting is enabled by default.",
+    )
+    parser.add_argument(
+        "--no-report-errors",
+        action="store_true",
+        default=default,
+        help="Disable anonymous error reporting for this run.",
+    )
+
+
 def _configure_telemetry(args) -> None:
-    """Hand the opt-in flag and run context to the error reporter."""
+    """Hand the opt-out flag and run context to the error reporter."""
     try:
         from pcileechfwgenerator import telemetry
 
         telemetry.configure(
-            opt_in=getattr(args, "report_errors", False),
+            opt_out=getattr(args, "no_report_errors", False),
             command=getattr(args, "command", None),
             board=getattr(args, "board", None),
         )
@@ -938,7 +940,7 @@ def _set_stage(stage: str, mode: str | None = None) -> None:
 
 
 def _report_error(exc: BaseException) -> None:
-    """Send an opt-in error report; never raises, even if the import fails."""
+    """Send an anonymous error report; never raises, even if the import fails."""
     try:
         from pcileechfwgenerator.telemetry import report_exception
 
@@ -1914,7 +1916,19 @@ def handle_tui(args):
         # Launch the TUI application
         log_info_safe(logger, "Launching interactive TUI", prefix="TUI")
         app = PCILeechTUI()
-        app.run()
+        if getattr(args, "no_report_errors", False):
+            # TUI builds run the CLI in a child process.
+            previous = os.environ.get("PCILEECH_TELEMETRY")
+            os.environ["PCILEECH_TELEMETRY"] = "0"
+            try:
+                app.run()
+            finally:
+                if previous is None:
+                    os.environ.pop("PCILEECH_TELEMETRY", None)
+                else:
+                    os.environ["PCILEECH_TELEMETRY"] = previous
+        else:
+            app.run()
         return 0
 
     except RequirementsError:

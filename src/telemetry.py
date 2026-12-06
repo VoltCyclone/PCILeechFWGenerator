@@ -1,6 +1,7 @@
-"""Opt-in crash reporting.
+"""Anonymous crash reporting.
 
-Off unless the user passes ``--report-errors`` or sets ``PCILEECH_TELEMETRY=1``.
+Enabled by default. Disable with ``--no-report-errors`` or set
+``PCILEECH_TELEMETRY`` to 0, false, no, or off.
 ``DO_NOT_TRACK=1`` always wins. ``PCILEECH_TELEMETRY=preview`` prints the
 exact report to stderr and sends nothing.
 
@@ -10,7 +11,8 @@ environment facts help_ticket.sh would show (install method, kernel version,
 container runtime, Vivado version, VFIO state, ...) as enums, booleans and
 version numbers, the build options as booleans, and where it ran from as
 path shapes (home -> "~", uncommon directory names -> "<dir>"). No locals,
-log lines, donor IDs, BDFs, hostnames, lspci output or literal paths.
+raw logs, donor IDs, BDFs, hostnames, lspci output or literal paths.
+Vivado failures include selected, scrubbed diagnostics and report metrics.
 It goes to a Cloudflare Worker (the private VoltCyclone/pcileech-telemetry-worker
 repo) that validates the same schema, scrubs again, rate-limits, and forwards
 to Datadog without the client's IP. Change the schema in both places together.
@@ -20,6 +22,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import os
 import platform
 import re
@@ -38,7 +41,7 @@ from .string_utils import log_info_safe, log_warning_safe, safe_format
 
 logger = get_logger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 DEFAULT_ENDPOINT = "https://telemetry.voltcyclone.info/v1/report"
 _TIMEOUT_SECONDS = 3.0
 # Hard cap on the whole send, DNS included: urlopen's timeout is per socket
@@ -71,6 +74,7 @@ MODES = frozenset({"local", "container", "host"})
 CONTAINER_MODES = frozenset({"auto", "container", "local"})
 _GIB = 1 << 30
 
+_FALSY = {"0", "false", "no", "off"}
 _TRUTHY = {"1", "true", "yes", "on"}
 _KIND = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{0,127}")
 _BOARD = re.compile(r"[A-Za-z0-9_.-]{1,64}")
@@ -87,7 +91,7 @@ _VIVADO_VERSION = re.compile(r"20\d\d\.\d(?:\.\d)?")
 
 _FILE_EXTENSIONS = (
     "json|py|sv|svh|v|vh|tcl|xdc|coe|bit|bin|mcs|log|txt|yaml|yml|toml|cfg|"
-    "conf|ini|xpr|dcp|rpt|mem|hex|sh|j2|csv|xml|zip|tar|gz|ko|so"
+    "conf|ini|xpr|xci|xcix|dcp|jou|rpt|mem|hex|sh|j2|csv|xml|zip|tar|gz|ko|so"
 )
 _HOST_SUFFIXES = (
     "local|lan|internal|intranet|home|corp|localdomain|domain|com|net|org|"
@@ -117,6 +121,29 @@ _KNOWN_FILES = frozenset(
 # vendor_10de, VEN_10EC), which \b treats as part of the word.
 # The Worker (src/validate.ts) applies the same list; change both together.
 _SCRUB_RULES: tuple[tuple[re.Pattern[str], Any], ...] = (
+    (re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]"), ""),
+    (
+        re.compile(r"\b[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}\b"),
+        "<time>",
+    ),
+    # These Tcl diagnostics can interpolate arbitrary property values.
+    (
+        re.compile(
+            r"((?:mandatory donor IP (?:override failed|read-back mismatch) on |"
+            r"Requester generic binding did not read back: |"
+            r"Cannot preserve existing top-level generic: |"
+            r"Invalid requester IP boolean \S+: |Unsupported requester User_Clk_Freq: |"
+            r"Board PCIe contract changed: \S+ expected=)).*",
+            re.I,
+        ),
+        r"\1<value>",
+    ),
+    (
+        re.compile(r"(\bCONFIG\.[A-Za-z0-9_]+)(?:[ :=,\t].*)", re.I),
+        r"\1 <value>",
+    ),
+    (re.compile(r"\b(option value|values?)\s+'[^']{1,64}'", re.I), r"\1 '<value>'"),
+    (re.compile(r"(?<![\w.])(?<![A-Za-z0-9]-)[0-9]{5,10}(?!\w|\.[0-9])"), "<num>"),
     # A quoted span that looks like a file path, spaces and all.
     (
         re.compile(
@@ -132,13 +159,20 @@ _SCRUB_RULES: tuple[tuple[re.Pattern[str], Any], ...] = (
     # "/name.ext" on the line ("/home/a/Private Lab/x.sv" is one <path>).
     (
         re.compile(
-            rf"(?:~|\.{{1,2}})?/[^'\"\n]{{0,512}}?/[^\s'\"/]+\.(?:{_FILE_EXTENSIONS})\b",
+            rf"(?:(?<![\w./~-])\b[\w.-]+|~|\.{{1,2}})?(?!(?<=\bI)/O(?![\w./-]))/"
+            rf"[^'\"\n]{{0,512}}?/[^\s'\"/]+\.(?:{_FILE_EXTENSIONS})\b",
             re.I,
         ),
         "<path>",
     ),
-    (re.compile(r"(?:~|\.{1,2})?/[^\s'\",:;)\]]+"), "<path>"),
-    (re.compile(r"\b[\w.-]+/[^\s'\",:;)\]]+"), "<path>"),
+    (
+        re.compile(r"(?<![\w./~-])\b(?!I/O(?![\w./-]))[\w.-]+/[^\s'\",:;)\]]+"),
+        "<path>",
+    ),
+    (
+        re.compile(r"(?:~|\.{1,2})?(?!(?<=\bI)/O(?![\w./-]))/[^\s'\",:;)\]]+"),
+        "<path>",
+    ),
     (re.compile(r"\b[A-Za-z]:\\[^'\"\n]*"), "<path>"),
     # Bare file names can carry a user's naming ("alice-capture.json"); keep
     # only the project's own file names, which matter for triage.
@@ -253,19 +287,18 @@ _options: dict[str, Any] = {
 }
 # Datastore location, used only to classify it at report time. Never sent.
 _datastore: Optional[Path] = None
-_cli_opt_in = False
-_hint_shown = False
+_cli_opt_out = False
 
 
 def configure(
     *,
-    opt_in: bool = False,
+    opt_out: bool = False,
     command: Optional[str] = None,
     board: Optional[str] = None,
 ) -> None:
     """Record the CLI flag and run context once arguments are parsed."""
-    global _cli_opt_in
-    _cli_opt_in = bool(opt_in)
+    global _cli_opt_out
+    _cli_opt_out = bool(opt_out)
     if command:
         _context["command"] = command if command in COMMANDS else "unknown"
     if board is not None:
@@ -312,10 +345,10 @@ def _env_setting() -> str:
 
 
 def is_enabled() -> bool:
-    """Whether the user opted in. DO_NOT_TRACK=1 always disables."""
+    """Whether anonymous error reporting is enabled."""
     if os.environ.get("DO_NOT_TRACK", "").strip().lower() in _TRUTHY:
         return False
-    return _cli_opt_in or _env_setting() in _TRUTHY or _env_setting() == "preview"
+    return not _cli_opt_out and _env_setting() not in _FALSY
 
 
 def _cap(text: str, limit: int = _MAX_MESSAGE) -> str:
@@ -704,15 +737,138 @@ def _known_board() -> Optional[str]:
     return board if board in set(list_supported_boards() or []) else None
 
 
+_VIVADO_PART = re.compile(r"x[a-z0-9-]{4,40}")
+_VIVADO_GATES = {
+    "timing",
+    "clock_coverage",
+    "drc",
+    "cdc",
+    "bus_skew",
+    "pcie_contract",
+    "msix_layout",
+    "donor_ip_override",
+    "requester",
+    "ip_import",
+    "other",
+}
+
+
+def _visible_cause(exc: BaseException) -> BaseException | None:
+    return exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
+
+
+def _bounded_int(value: Any, low: int, high: int) -> int | None:
+    return value if type(value) is int and low <= value <= high else None
+
+
+def _clamp_count(value: Any, high: int, low: int = 0) -> int:
+    return min(high, max(low, value)) if type(value) is int else low
+
+
+def _clamp_float(value: Any, low: float, high: float) -> float | None:
+    if type(value) is int or (type(value) is float and math.isfinite(value)):
+        return float(min(high, max(low, value)))
+    return None
+
+
+def _vivado_report(exc: BaseException) -> dict[str, Any] | None:
+    from .vivado_handling.vivado_diagnostics import MESSAGE_ID, STEPS, VivadoDiagnostics
+    from .vivado_handling.vivado_error_reporter import VivadoErrorType
+
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        diagnostics = getattr(exc, "vivado_diagnostics", None)
+        if isinstance(diagnostics, VivadoDiagnostics):
+            break
+        exc = _visible_cause(exc)
+    else:
+        return None
+
+    categories = {category.value for category in VivadoErrorType}
+
+    def message_id(value):
+        return value if isinstance(value, str) and MESSAGE_ID.fullmatch(value) else None
+
+    counts = sorted(
+        (
+            (key, value)
+            for key, value in diagnostics.message_ids.items()
+            if message_id(key) and type(value) is int
+        ),
+        key=lambda item: item[1],
+        reverse=True,
+    )
+    gate = diagnostics.gate if diagnostics.gate in _VIVADO_GATES else None
+    timing = None
+    if diagnostics.timing is not None:
+        wns = _clamp_float(diagnostics.timing.get("wns_ns"), -1000, 1000)
+        tns = _clamp_float(diagnostics.timing.get("tns_ns"), -10000000, 0)
+        endpoints = diagnostics.timing.get("failing_endpoints")
+        if wns is not None and tns is not None and type(endpoints) is int:
+            timing = {
+                "wns_ns": wns,
+                "tns_ns": tns,
+                "failing_endpoints": _clamp_count(endpoints, 10000000),
+            }
+    utilization = None
+    if diagnostics.utilization is not None:
+        utilization = {
+            key: _clamp_float(diagnostics.utilization.get(key), 0, 1000)
+            for key in ("lut_pct", "ff_pct", "bram_pct", "dsp_pct")
+        }
+    return {
+        "exit_code": _bounded_int(diagnostics.exit_code, -1, 255),
+        "timed_out": diagnostics.timed_out is True,
+        "last_step": (
+            diagnostics.last_step if diagnostics.last_step in STEPS else "unknown"
+        ),
+        "gate": gate,
+        "gate_message": (
+            scrub_message(diagnostics.gate_message)
+            if gate and isinstance(diagnostics.gate_message, str)
+            else None
+        ),
+        "error_count": _clamp_count(diagnostics.error_count, 100000),
+        "critical_warning_count": _clamp_count(
+            diagnostics.critical_warning_count, 100000
+        ),
+        "warning_count": _clamp_count(diagnostics.warning_count, 100000),
+        "message_ids": {
+            key: _clamp_count(value, 100000, 1) for key, value in counts[:20]
+        },
+        "errors": [
+            {
+                "id": message_id(error.id),
+                "category": (
+                    error.category if error.category in categories else "unknown"
+                ),
+                "message": scrub_message(re.sub(r"^\[[^\]]+\]\s*", "", error.message)),
+            }
+            for error in diagnostics.errors[:5]
+        ],
+        "part": (
+            diagnostics.part
+            if isinstance(diagnostics.part, str)
+            and _VIVADO_PART.fullmatch(diagnostics.part)
+            else None
+        ),
+        "jobs": _bounded_int(diagnostics.jobs, 1, 256),
+        "timing": timing,
+        "utilization": utilization,
+    }
+
+
 def build_report(exc: BaseException) -> dict[str, Any]:
     """Assemble the allowlisted report from the exception and local probes."""
     # "raise ... from None" hides the context on purpose (it can hold donor
     # values, e.g. pydantic errors), so only follow context when it's shown.
-    cause = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
+    cause = _visible_cause(exc)
     os_id, os_version = _os_release()
     arch = platform.machine()
     return {
         "schema": SCHEMA_VERSION,
+        "vivado": _probe(lambda: _vivado_report(exc)),
         "version": _version(),
         "python": f"{sys.version_info.major}.{sys.version_info.minor}",
         "os_id": os_id,
@@ -806,25 +962,15 @@ def _log_quietly(log: Any, message: str) -> None:
 
 
 def report_exception(exc: BaseException) -> Optional[str]:
-    """Report ``exc`` if the user opted in; return the report ID if sent.
+    """Report ``exc`` when enabled; return the report ID if sent.
 
     Never raises (Ctrl-C during the send included): a reporting failure must
     not mask the original error, and the send gives up after a few seconds.
     """
-    global _hint_shown
     if isinstance(exc, (KeyboardInterrupt, SystemExit)):
         return None
     try:
         if not is_enabled():
-            if not _hint_shown and os.environ.get("DO_NOT_TRACK", "") == "":
-                _hint_shown = True
-                _log_quietly(
-                    log_info_safe,
-                    "To help fix this, rerun with --report-errors to send an "
-                    "anonymous error report (device IDs, paths and hostnames "
-                    "are removed; PCILEECH_TELEMETRY=preview shows exactly "
-                    "what would be sent).",
-                )
             return None
         if _env_setting() == "preview":
             print(json.dumps(build_report(exc), indent=2), file=sys.stderr)

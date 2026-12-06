@@ -84,6 +84,8 @@ Common build options:
 | `--writable-bar-fallback` | Serve writable RAM for a BAR with no learned register model. This is not donor behavior; the default is read-only |
 | `--ft601-legacy-phy` | Use the older FT601 PHY (CaptainDMA 100T only) |
 
+Vivado runs without a time limit by default. Set `PCILEECH_VIVADO_TIMEOUT` to a positive number of seconds to enforce a limit.
+
 Run `pcileech build --help` for the full list. The [Quick Start](https://pcileechfwgenerator.voltcyclone.info/quick-start) and [Build Walkthrough](https://pcileechfwgenerator.voltcyclone.info/build-walkthrough) cover a first build step by step.
 
 ### Output
@@ -125,11 +127,11 @@ The firmware serves a full 4 KB config-space shadow (including extended capabili
 
 For anything else, run `pcileech-sudo check --device <BDF>` (add `--fix --interactive` to step through suggested fixes), then see the [Troubleshooting Guide](https://pcileechfwgenerator.voltcyclone.info/troubleshooting) or ask on [Discord](https://discord.gg/dwQfMNsb7W). Bug reports go in [GitHub Issues](https://github.com/VoltCyclone/PCILeechFWGenerator/issues/new/choose). From a source checkout you can attach the output of `help_ticket.sh`, but review it first: it includes your hostname and the full `lspci` device list.
 
-### Error reports (opt-in)
+### Anonymous error reports
 
-Error reporting is off by default. Pass `--report-errors` or set `PCILEECH_TELEMETRY=1` to send an anonymous report when a run fails. The tool prints a report ID you can quote on Discord or in an issue. Set `PCILEECH_TELEMETRY=preview` to see exactly what would be sent without sending it. `DO_NOT_TRACK=1` always disables reporting.
+Error reporting is on by default. The tool sends an anonymous report when a run fails and prints a report ID you can quote on Discord or in an issue. Pass `--no-report-errors` or set `PCILEECH_TELEMETRY=0` to disable reporting. Set `PCILEECH_TELEMETRY=preview` to see exactly what would be sent without sending it. `DO_NOT_TRACK=1` always disables reporting.
 
-A report contains the error type, a scrubbed message and stack frames (`module:function:line`), plus environment facts: tool, Python, distro and kernel versions, the command, board and build options, whether VFIO and IOMMU are set up, and paths reduced to shapes such as `~/<dir>/PCILeechFWGenerator`. It never includes `lspci` output, logs or literal paths. Device and vendor IDs, BDFs, serials, MAC and IP addresses, hostnames and usernames are scrubbed. Scrubbing is pattern-based, so check the preview if your errors are unusual.
+A report contains the error type, a scrubbed message and stack frames (`module:function:line`), plus environment facts: tool, Python, distro and kernel versions, the command, board and build options, whether VFIO and IOMMU are set up, and paths reduced to shapes such as `~/<dir>/PCILeechFWGenerator`. Vivado failures can include the failed step or gate, scrubbed tool messages and metrics from the current build reports. Reports exclude `lspci` output, raw logs and literal paths. Device and vendor IDs, BDFs, serials, MAC and IP addresses, hostnames and usernames are scrubbed. Scrubbing is pattern-based, so check the preview if your errors are unusual.
 
 Builds also check for newer releases. Set `PCILEECH_DISABLE_UPDATE_CHECK=1` to turn that off.
 

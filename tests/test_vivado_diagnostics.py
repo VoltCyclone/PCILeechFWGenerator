@@ -1,0 +1,278 @@
+"""Vivado batch diagnostics and report extraction."""
+
+import sys
+
+from pcileechfwgenerator.telemetry import scrub_message
+from pcileechfwgenerator.vivado_handling.vivado_diagnostics import (
+    build_vivado_diagnostics,
+)
+from pcileechfwgenerator.vivado_handling.vivado_error_reporter import (
+    VivadoErrorParser,
+    VivadoRunResult,
+    run_vivado_with_error_reporting,
+)
+
+import pytest
+
+PART = "xc7a35tcsg325-2"
+BOARD = "pcileech_35t325_x1"
+
+# A sourced Tcl failure prints its expanded result before the Tcl stack.
+# The # echo and the quoted stack command must not count as additional errors.
+GATE_LOGS = [
+    ("timing", "Routed timing summary did not pass all checks, including pulse width"),
+    ("timing", "No min timing paths; cannot qualify this build"),
+    ("timing", "Routed max timing failed: slack=-0.25"),
+    (
+        "clock_coverage",
+        "Cannot verify clock coverage for no_clock; inspect reports/check_timing.rpt",
+    ),
+    ("drc", "Unresolved DRC violation: NSTD-1 (Critical Warning)"),
+    ("cdc", "Board CDC disposition check failed; see reports/cdc_check.log"),
+    (
+        "cdc",
+        "Unqualified critical CDC findings; review reports/cdc.rpt "
+        "before bitstream generation",
+    ),
+    ("bus_skew", "Cannot verify bus-skew results"),
+    ("bus_skew", "Unqualified bus skew: Slack (VIOLATED): -0.3ns"),
+    (
+        "pcie_contract",
+        "Board PCIe contract changed: CONFIG.PL_LINK_CAP_MAX_LINK_WIDTH "
+        "expected=X1 actual=X4",
+    ),
+    ("msix_layout", "MSI-X layout disagrees with its served BAR descriptor"),
+    (
+        "donor_ip_override",
+        "PCILeechFWGenerator: mandatory donor IP override failed on CONFIG.Vendor_ID",
+    ),
+    (
+        "donor_ip_override",
+        "PCILeechFWGenerator: mandatory donor IP read-back mismatch on "
+        "CONFIG.Device_ID",
+    ),
+    ("requester", "Requester capability readback disagrees with donor"),
+    ("requester", "Unqualified requester Vivado version"),
+    (
+        "ip_import",
+        "Failed to import IP pcie_7x_0 without modifying staged inputs: bad IP",
+    ),
+    ("other", "Missing staged IP memory: /tmp/config.coe"),
+]
+
+
+@pytest.fixture(params=GATE_LOGS, ids=[gate for gate, _ in GATE_LOGS])
+def gate_log(request, tmp_path):
+    """Create a batch log fixture for one gate family."""
+    gate, message = request.param
+    log = tmp_path / "vivado_build.log"
+    log.write_text(
+        f'Command: route_design\n# error "{message}"\n{message}\n'
+        f'    while executing\n"error \\"{message}\\""\n'
+        '    (file "build_all.tcl" line 123)\n'
+    )
+    return log, gate, message
+
+
+def _diagnostics(log, build_dir=None, *, timed_out=False):
+    return build_vivado_diagnostics(
+        VivadoRunResult(
+            -1 if timed_out else 1,
+            *VivadoErrorParser().parse_log_file(log),
+            timed_out=timed_out,
+        ),
+        log.parent,
+        build_dir=build_dir or log.parent,
+        board=BOARD,
+        part=PART,
+        jobs=12,
+    )
+
+
+def test_gate_log(gate_log):
+    """Count the expanded Tcl error once and classify its gate."""
+    log, gate, message = gate_log
+    diagnostics = _diagnostics(log)
+    assert diagnostics.gate == gate
+    assert diagnostics.last_step == "gate"
+    assert diagnostics.gate_message == message
+    assert diagnostics.error_count == 1
+    assert diagnostics.failure_message().startswith(
+        f"Vivado build failed (rc=1): {gate} gate: {scrub_message(message)}"
+    )
+
+
+def test_extracts_reports_from_staged_build_and_counts_messages(tmp_path):
+    """Read nested build reports and count messages by severity and ID."""
+    log = tmp_path / "vivado_build.log"
+    log.write_text(
+        "Command: synth_design\n"
+        "WARNING: [Synth 8-439] Heads up\n"
+        "INFO: [Vivado 12-1] Started\n"
+        "ERROR: [Synth 8-439] Missing port [/tmp/source.sv:5]\n"
+        "Command: route_design -directive Explore\n"
+        "CRITICAL WARNING: [DRC NSTD-1] Unspecified I/O standard\n"
+        "ERROR: [DRC NSTD-1] Unspecified I/O standard\n"
+    )
+    build_dir = tmp_path / BOARD
+    reports = build_dir / "reports"
+    reports.mkdir(parents=True)
+    (reports / "timing_summary.rpt").write_text(
+        "    WNS(ns)      TNS(ns)  TNS Failing Endpoints  TNS Total Endpoints\n"
+        "    -------      -------  ---------------------  -------------------\n"
+        "     -0.316       -5.0                        7                  900\n"
+    )
+    run_dir = build_dir / "vivado_project" / f"pcileech_{BOARD}.runs" / "impl_1"
+    run_dir.mkdir(parents=True)
+    (run_dir / "top_utilization_placed.rpt").write_text(
+        "| Site Type | Used | Fixed | Prohibited | Available | Util% |\n"
+        "| Slice LUTs* | 95 | 0 | 0 | 100 | 95.0 |\n"
+        "| Slice Registers | 3 | 0 | 0 | 100 | 3.0 |\n"
+        "| Block RAM Tile | 1.5 | 0 | 0 | 10 | 15.0 |\n"
+        "| DSPs | 0 | 0 | 0 | 100 | 0.0 |\n"
+    )
+    diagnostics = _diagnostics(log, build_dir)
+    assert diagnostics.last_step == "route_design"
+    assert diagnostics.gate is None
+    assert diagnostics.part == PART
+    assert diagnostics.jobs == 12
+    assert diagnostics.timing == {
+        "wns_ns": -0.316,
+        "tns_ns": -5.0,
+        "failing_endpoints": 7,
+    }
+    assert diagnostics.utilization == {
+        "lut_pct": 95.0,
+        "ff_pct": 3.0,
+        "bram_pct": 15.0,
+        "dsp_pct": 0.0,
+    }
+    assert diagnostics.message_ids == {"Synth 8-439": 1, "DRC NSTD-1": 2}
+    assert [error.id for error in diagnostics.errors] == [
+        "Synth 8-439",
+        "DRC NSTD-1",
+    ]
+    assert diagnostics.error_count == 2
+    assert diagnostics.warning_count == diagnostics.critical_warning_count == 1
+
+
+def test_missing_and_invalid_reports(tmp_path):
+    """Keep an incomplete timeout result when report metrics are unavailable."""
+    log = tmp_path / "vivado_build.log"
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (reports / "timing_summary.rpt").write_text(
+        "WNS(ns) TNS(ns) TNS Failing Endpoints\n"
+        "------  -----  ---------------------\nNaN 0 0\n"
+    )
+    diagnostics = _diagnostics(log, timed_out=True)
+    assert diagnostics.last_step == "unknown"
+    assert diagnostics.timing is None
+    assert diagnostics.utilization is None
+    assert diagnostics.failure_message().startswith("Vivado build timed out (rc=-1)")
+
+
+def test_timeout_kills_process_with_stdout_open(tmp_path, capsys):
+    """Enforce the timeout while the child holds its output stream open."""
+    executable = tmp_path / "fake-vivado"
+    executable.write_text(
+        f"#!{sys.executable}\n"
+        "import time\n"
+        "print('ERROR: [Synth 8-439] Flow stopped', flush=True)\n"
+        "time.sleep(20)\n"
+    )
+    executable.chmod(0o755)
+    result = run_vivado_with_error_reporting(
+        tmp_path / "build_all.tcl",
+        tmp_path,
+        str(executable),
+        vivado_timeout=1,
+    )
+    assert result.timed_out and result.exit_code == -1
+    assert result.errors[0].message_id == "Synth 8-439"
+    report = (tmp_path / "error_report.txt").read_text()
+    assert "VIVADO BUILD ERROR REPORT" in report
+    assert "Flow stopped" in report
+    assert "\x1b" not in report
+    assert "VIVADO BUILD ERROR REPORT" in capsys.readouterr().out
+
+
+def test_uses_current_child_log_and_ignores_stale_reports(tmp_path):
+    """Use the synthesis error and reject timing from a previous run."""
+    import os
+    from dataclasses import replace
+
+    from pcileechfwgenerator.vivado_handling.vivado_error_reporter import (
+        _filesystem_now_ns,
+    )
+
+    log = tmp_path / "vivado_build.log"
+    build_dir = tmp_path / BOARD
+    reports = build_dir / "reports"
+    reports.mkdir(parents=True)
+    (reports / "timing_summary.rpt").write_text(
+        "WNS(ns) TNS(ns) TNS Failing Endpoints\n------  -----  ---------------------\n"
+        "1 0 0\n"
+    )
+    # A report from an earlier run is clearly older than this run's start.
+    os.utime(reports / "timing_summary.rpt", ns=(0, 1_000_000_000))
+    started = _filesystem_now_ns(tmp_path)
+    run_dir = build_dir / "vivado_project" / f"pcileech_{BOARD}.runs" / "synth_1"
+    run_dir.mkdir(parents=True)
+    (run_dir / "runme.log").write_text(
+        "Command: synth_design -top top\nERROR: [Synth 8-439] Missing module\n"
+    )
+    log.write_text("Synthesis failed\n")
+    result = VivadoRunResult(1, *VivadoErrorParser().parse_log_file(log))
+    diagnostics = build_vivado_diagnostics(
+        replace(result, started_at_ns=started),
+        tmp_path,
+        build_dir=build_dir,
+        board=BOARD,
+        part=PART,
+        jobs=4,
+    )
+    assert diagnostics.timing is None
+    assert diagnostics.gate is None
+    assert diagnostics.last_step == "synth_design"
+    assert diagnostics.message_ids == {"Synth 8-439": 1}
+    assert diagnostics.failure_message().endswith("first: [Synth 8-439] Missing module")
+
+
+def test_monitor_failure_does_not_claim_a_vivado_step(tmp_path):
+    """Keep parsed errors without attributing an incomplete log to a step."""
+    log = tmp_path / "vivado_build.log"
+    log.write_text("Command: route_design\nBoard CDC disposition check failed\n")
+    result = VivadoRunResult(
+        -1, *VivadoErrorParser().parse_log_file(log), monitor_failed=True
+    )
+    diagnostics = build_vivado_diagnostics(
+        result, tmp_path, build_dir=tmp_path, board=BOARD, part=PART, jobs=4
+    )
+    assert diagnostics.last_step == "unknown"
+    assert diagnostics.gate is diagnostics.gate_message is None
+    assert diagnostics.error_count == 1
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        (
+            "PCILeechFWGenerator: mandatory donor IP read-back mismatch on "
+            "CONFIG.Vendor_ID (expected 10DE, got FACE)",
+            "donor_ip_override gate: PCILeechFWGenerator: mandatory donor IP "
+            "read-back mismatch on <value>",
+        ),
+        (
+            "ERROR: [Synth 8-12345] Value '058000' at /tmp/private.xci",
+            "first: [Synth 8-12345] Value '<value>' at <path>",
+        ),
+    ],
+)
+def test_failure_message_scrubs_donor_values(tmp_path, line, expected):
+    """Keep raw text in local diagnostics while scrubbing exception text."""
+    log = tmp_path / "vivado_build.log"
+    log.write_text(line)
+    diagnostics = _diagnostics(log)
+    assert diagnostics.failure_message().endswith(expected)
+    assert diagnostics.errors[0].message in line

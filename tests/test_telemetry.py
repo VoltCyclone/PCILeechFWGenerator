@@ -1,4 +1,4 @@
-"""Opt-in error reporting: consent, the allowlisted payload, and scrubbing."""
+"""Anonymous error reporting: controls, the allowlisted payload, and scrubbing."""
 
 import io
 import json
@@ -12,6 +12,7 @@ from pcileechfwgenerator.exceptions import ConfigurationError
 # (VoltCyclone/pcileech-telemetry-worker). Change both together.
 TOP_LEVEL_KEYS = {
     "schema",
+    "vivado",
     "version",
     "python",
     "os_id",
@@ -60,8 +61,7 @@ FRAME_KEYS = {"module", "function", "line"}
 def clean_state(monkeypatch):
     for var in ("PCILEECH_TELEMETRY", "PCILEECH_TELEMETRY_URL", "DO_NOT_TRACK"):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setattr(telemetry, "_cli_opt_in", False)
-    monkeypatch.setattr(telemetry, "_hint_shown", False)
+    monkeypatch.setattr(telemetry, "_cli_opt_out", False)
     monkeypatch.setattr(
         telemetry,
         "_context",
@@ -90,25 +90,32 @@ def _raise_from_donor_path(tmp_path: Path) -> BaseException:
 
 
 class TestConsent:
-    def test_off_by_default(self):
-        assert not telemetry.is_enabled()
+    def test_on_by_default(self):
+        assert telemetry.is_enabled()
 
     @pytest.mark.parametrize("value", ["1", "true", "YES", "on", "preview"])
     def test_env_opt_in(self, monkeypatch, value):
         monkeypatch.setenv("PCILEECH_TELEMETRY", value)
         assert telemetry.is_enabled()
 
-    def test_cli_opt_in(self):
-        telemetry.configure(opt_in=True)
-        assert telemetry.is_enabled()
+    @pytest.mark.parametrize("value", ["0", "false", "NO", " off "])
+    def test_env_opt_out(self, monkeypatch, value):
+        """Accept each documented false value."""
+        monkeypatch.setenv("PCILEECH_TELEMETRY", value)
+        assert not telemetry.is_enabled()
+
+    def test_cli_opt_out(self, monkeypatch):
+        monkeypatch.setenv("PCILEECH_TELEMETRY", "preview")
+        telemetry.configure(opt_out=True)
+        assert not telemetry.is_enabled()
 
     def test_do_not_track_wins(self, monkeypatch):
-        telemetry.configure(opt_in=True)
         monkeypatch.setenv("PCILEECH_TELEMETRY", "1")
         monkeypatch.setenv("DO_NOT_TRACK", "1")
         assert not telemetry.is_enabled()
 
     def test_disabled_sends_nothing(self, tmp_path):
+        telemetry.configure(opt_out=True)
         assert telemetry.report_exception(_raise_from_donor_path(tmp_path)) is None
 
 
@@ -152,6 +159,8 @@ class TestReport:
     def test_schema_matches_worker(self, tmp_path):
         report = telemetry.build_report(_raise_from_donor_path(tmp_path))
         assert set(report) == TOP_LEVEL_KEYS
+        assert report["schema"] == 2
+        assert report["vivado"] is None
         assert set(report["error"]) == ERROR_KEYS
         assert set(report["env"]) == ENV_KEYS
         assert set(report["paths"]) == PATHS_KEYS
@@ -233,7 +242,6 @@ class TestSend:
         assert set(printed) == TOP_LEVEL_KEYS
 
     def test_sends_and_returns_id(self, monkeypatch, tmp_path):
-        telemetry.configure(opt_in=True)
         seen = {}
 
         class FakeResponse(io.BytesIO):
@@ -258,12 +266,10 @@ class TestSend:
         assert seen["timeout"] <= 5
 
     def test_refuses_non_https_endpoint(self, monkeypatch, tmp_path):
-        telemetry.configure(opt_in=True)
         monkeypatch.setenv("PCILEECH_TELEMETRY_URL", "file:///etc/passwd")
         assert telemetry.report_exception(_raise_from_donor_path(tmp_path)) is None
 
     def test_network_failure_never_raises(self, monkeypatch, tmp_path):
-        telemetry.configure(opt_in=True)
 
         def boom(*_a, **_k):
             raise OSError("no route to host")
@@ -272,7 +278,6 @@ class TestSend:
         assert telemetry.report_exception(_raise_from_donor_path(tmp_path)) is None
 
     def test_interrupt_is_not_reported(self):
-        telemetry.configure(opt_in=True)
         assert telemetry.report_exception(KeyboardInterrupt()) is None
 
 
@@ -368,7 +373,9 @@ class TestReviewRegressions:
         ],
     )
     def test_scrubbed(self, raw, leaked):
-        assert leaked not in telemetry.scrub_message(raw)
+        once = telemetry.scrub_message(raw)
+        assert leaked not in once
+        assert telemetry.scrub_message(once) == once
 
     @pytest.mark.parametrize(
         "raw",
@@ -477,7 +484,6 @@ class TestReviewRegressions:
         import threading
         import time
 
-        telemetry.configure(opt_in=True)
         release = threading.Event()
         monkeypatch.setattr(telemetry, "_DEADLINE_SECONDS", 0.2)
         monkeypatch.setattr(telemetry, "build_report", lambda _e: release.wait(5))
@@ -487,7 +493,6 @@ class TestReviewRegressions:
         release.set()
 
     def test_broken_log_handler_does_not_escape(self, monkeypatch, tmp_path):
-        telemetry.configure(opt_in=True)
 
         def explode(*_a, **_k):
             raise RuntimeError("handler broke")
@@ -522,3 +527,240 @@ class TestCliWiring:
         pcileech._report_error(RuntimeError("x"))
         pcileech._configure_telemetry(object())
         pcileech._set_stage("template", "local")
+
+
+def test_vivado_schema_caps_and_visible_cause():
+    """Serialize only contract fields and honor cause visibility."""
+    from pcileechfwgenerator.vivado_handling.vivado_diagnostics import (
+        VivadoDiagnosticError,
+        VivadoDiagnostics,
+    )
+    from pcileechfwgenerator.vivado_handling.vivado_error_reporter import (
+        VivadoErrorParser,
+    )
+    from pcileechfwgenerator.vivado_handling.vivado_runner import VivadoIntegrationError
+
+    errors, _ = VivadoErrorParser().parse_output(
+        "ERROR: [bad id] "
+        + "🙂" * 301
+        + "\n"
+        + "\n".join(f"ERROR: [Synth 8-{n}] Error" for n in range(1, 30))
+    )
+    inner = VivadoIntegrationError("Vivado build failed")
+    inner.vivado_diagnostics = VivadoDiagnostics(
+        exit_code=256,
+        last_step="bogus",
+        gate="timing",
+        gate_message="🙂" * 301,
+        error_count=150_000,
+        warning_count=-3,
+        message_ids={
+            "bad id": 200_000,
+            "DRC NSTD-1": 200_000,
+            **{f"Synth 8-{n}": n for n in range(1, 30)},
+        },
+        errors=tuple(
+            VivadoDiagnosticError(
+                error.message_id, error.error_type.value, error.message
+            )
+            for error in errors
+        ),
+        part="xc7a35tcsg325-2",
+        jobs=257,
+        timing={"wns_ns": -2000, "tns_ns": 10, "failing_endpoints": 12_000_000},
+        utilization={"lut_pct": 1200, "ff_pct": -1, "bram_pct": float("inf")},
+    )
+    intermediate = RuntimeError("wrapped")
+    intermediate.__context__ = inner
+    outer = RuntimeError("outer")
+    outer.__cause__ = intermediate
+    report = telemetry.build_report(outer)["vivado"]
+    assert set(report) == {
+        "exit_code",
+        "timed_out",
+        "last_step",
+        "gate",
+        "gate_message",
+        "error_count",
+        "critical_warning_count",
+        "warning_count",
+        "message_ids",
+        "errors",
+        "part",
+        "jobs",
+        "timing",
+        "utilization",
+    }
+    assert report["timed_out"] is False
+    assert report["last_step"] == "unknown"
+    assert report["exit_code"] is report["jobs"] is None
+    assert report["gate"] == "timing"
+    assert report["part"] == "xc7a35tcsg325-2"
+    assert report["error_count"] == 100_000
+    assert report["warning_count"] == report["critical_warning_count"] == 0
+    assert len(report["message_ids"]) == 20
+    assert report["message_ids"]["DRC NSTD-1"] == 100_000
+    assert "bad id" not in report["message_ids"]
+    assert "Synth 8-1" not in report["message_ids"]
+    assert len(report["errors"]) == 5
+    assert report["errors"][0] == {
+        "id": None,
+        "category": "unknown",
+        "message": "🙂" * 150,
+    }
+    assert report["errors"][1] == {
+        "id": "Synth 8-1",
+        "category": "syntax",
+        "message": "Error",
+    }
+    assert report["gate_message"] == "🙂" * 150
+    assert report["timing"] == {
+        "wns_ns": -1000,
+        "tns_ns": 0,
+        "failing_endpoints": 10_000_000,
+    }
+    assert report["utilization"] == {
+        "lut_pct": 1000,
+        "ff_pct": 0,
+        "bram_pct": None,
+        "dsp_pct": None,
+    }
+    intermediate.__suppress_context__ = True
+    assert telemetry.build_report(outer)["vivado"] is None
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("Generated: 2026-12-05 12:34:56", "Generated: <time>"),
+        (
+            "Failed to import IP pcie_7x_0 without modifying staged inputs: "
+            "/home/alice/capture.xci at 0000:03:00.0 vendor 0x10ec",
+            "Failed to import IP pcie_7x_0 without modifying staged inputs: "
+            "<path> at <bdf> vendor <hex>",
+        ),
+        (
+            "PCILeechFWGenerator: mandatory donor IP read-back mismatch on "
+            "CONFIG.Vendor_ID (expected 0x10ec, actual abcd)",
+            "PCILeechFWGenerator: mandatory donor IP read-back mismatch on <value>",
+        ),
+        (
+            "Staged IP definition missing: /tmp/a Private Lab/Board Files/board.xci",
+            "Staged IP definition missing: <path>",
+        ),
+        (
+            "Unsupported CONFIG.MSIx_Table_Size value 127 in private-board.xci",
+            "Unsupported CONFIG.MSIx_Table_Size <value>",
+        ),
+    ],
+)
+def test_vivado_scrub_rules_are_idempotent(message, expected):
+    """Keep Vivado placeholders stable across a second scrub."""
+    assert telemetry.scrub_message(message) == expected
+    assert telemetry.scrub_message(expected) == expected
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--no-report-errors", "version"],
+        ["version", "--no-report-errors"],
+        ["capture", "validate", "--input", "x", "--no-report-errors"],
+        ["tui", "--no-report-errors"],
+        ["--report-errors", "version", "--no-report-errors"],
+    ],
+)
+def test_cli_no_report_errors(argv):
+    """Honor the opt-out at every command level."""
+    import pcileech
+
+    args = pcileech.create_parser().parse_args(argv)
+    pcileech._configure_telemetry(args)
+    assert not telemetry.is_enabled()
+
+
+def test_vivado_report_scrubs_gate_and_error_text():
+    """Strip identifiers from both diagnostic message fields."""
+    from pcileechfwgenerator.vivado_handling.vivado_diagnostics import (
+        VivadoDiagnosticError,
+        VivadoDiagnostics,
+    )
+    from pcileechfwgenerator.vivado_handling.vivado_runner import VivadoIntegrationError
+
+    text = (
+        "Failed to import IP core without modifying staged inputs: "
+        "/home/alice/private.xci at 0000:03:00.0 vendor 0x10ec"
+    )
+    exc = VivadoIntegrationError("Vivado build failed")
+    exc.vivado_diagnostics = VivadoDiagnostics(
+        exit_code=1,
+        last_step="gate",
+        gate="ip_import",
+        gate_message=text,
+        errors=(VivadoDiagnosticError("IP_Flow 19-101", "ip", text),),
+    )
+    report = telemetry.build_report(exc)["vivado"]
+    expected = (
+        "Failed to import IP core without modifying staged inputs: "
+        "<path> at <bdf> vendor <hex>"
+    )
+    assert report["gate_message"] == expected
+    assert report["errors"][0]["message"] == expected
+
+
+def test_tui_opt_out_propagates_to_build_environment(monkeypatch):
+    """Pass the TUI session's opt-out to its child build commands."""
+    import os
+    import platform
+
+    import pcileech
+    from pcileechfwgenerator.tui import main as tui_main
+
+    class StubApp:
+        def run(self):
+            assert os.environ["PCILEECH_TELEMETRY"] == "0"
+
+    monkeypatch.setenv("PCILEECH_TELEMETRY", "preview")
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr(pcileech, "check_sudo", lambda: True)
+    monkeypatch.setattr(pcileech, "safe_import_with_fallback", lambda *args: object())
+    monkeypatch.setattr(tui_main, "PCILeechTUI", StubApp)
+    args = pcileech.create_parser().parse_args(["tui", "--no-report-errors"])
+    assert pcileech.handle_tui(args) == 0
+    assert os.environ["PCILEECH_TELEMETRY"] == "preview"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            "Value '058000' is out of range for parameter 'Class Code(Class_Code)'",
+            "Value '<value>' is out of range for parameter 'Class Code(Class_Code)'",
+        ),
+        (
+            "Value 'A1' is out of range for parameter 'Revision ID(Revision_ID)'",
+            "Value '<value>' is out of range for parameter 'Revision ID(Revision_ID)'",
+        ),
+        (
+            "Invalid option value 'FACE' for vendor",
+            "Invalid option value '<value>' for vendor",
+        ),
+        ("VALUES 'FACE' rejected", "VALUES '<value>' rejected"),
+        ("Device ID 32902.", "Device ID <num>."),
+        ("Values 12345 and 1234567890", "Values <num> and <num>"),
+        (
+            "Synth 8-439 and Synth 8-12345 at -0.316: 2 out of 64 (<time>, <value>)",
+            "Synth 8-439 and Synth 8-12345 at -0.316: 2 out of 64 (<time>, <value>)",
+        ),
+        ("Unspecified I/O Standard", "Unspecified I/O Standard"),
+        ("I/O: check reports/check_timing.rpt", "I/O: check <path>"),
+        ("I/O: check reports/run/check_timing.rpt", "I/O: check <path>"),
+        ("I/O: check /tmp/Private Lab/check_timing.rpt", "I/O: check <path>"),
+        ("check /tmp/I/O.txt and I/O/private", "check <path> and <path>"),
+        ("check /I/O and ./I/O", "check <path> and <path>"),
+    ],
+)
+def test_vivado_scrubs_free_text_and_preserves_io(raw, expected):
+    """Redact free-text donor values and preserve diagnostic terminology."""
+    assert telemetry.scrub_message(raw) == expected
+    assert telemetry.scrub_message(expected) == expected
