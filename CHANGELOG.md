@@ -7,10 +7,17 @@ from conventional-commit messages by git-cliff.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.22.0] - 2026-12-06
+
+### Features
+
+- Send Vivado build diagnostics in error reports, on by default ([#722](https://github.com/voltcyclone/PCILeechFWGenerator/pull/722)) (0737ac7)
+
 ## [0.21.2] - 2026-12-05
 
 ### Documentation
 
+- Release v0.21.2 *(changelog)* (1d68c4b)
 - Replace internal AI notes with customer-facing docs ([#721](https://github.com/voltcyclone/PCILeechFWGenerator/pull/721)) (b35ef95)
 
 ## [0.21.1] - 2026-12-05
