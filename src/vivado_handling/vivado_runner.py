@@ -28,6 +28,7 @@ from .build_evidence import (
 )
 from .ip_lock_resolver import repair_ip_artifacts
 from .pcileech_build_integration import validate_vivado_jobs
+from .vivado_diagnostics import VivadoDiagnostics, build_vivado_diagnostics
 
 
 class VivadoIntegrationError(Exception):
@@ -227,24 +228,35 @@ class VivadoRunner:
                 "Refusing to fall back to a different source set."
             ) from e
 
-        verify_build_manifest(Path(build_tcl))
-
-        # Execute Vivado with comprehensive error reporting
-        return_code, report = run_vivado_with_error_reporting(
+        manifest = verify_build_manifest(Path(build_tcl))
+        result = run_vivado_with_error_reporting(
             build_tcl,
             self.output_dir,
             self.vivado_executable,
         )
 
-        if return_code != 0:
-            raise VivadoIntegrationError(
-                safe_format(
-                    "Vivado build failed with return code {return_code}. "
-                    "See error report: {report}",
-                    return_code=return_code,
-                    report=report,
+        if result.exit_code != 0:
+            try:
+                diagnostics = build_vivado_diagnostics(
+                    result,
+                    self.output_dir,
+                    build_dir=Path(build_tcl).parent,
+                    board=manifest.board,
+                    part=manifest.part,
+                    jobs=self.vivado_jobs,
                 )
-            )
+                message = diagnostics.failure_message()
+            except Exception:
+                diagnostics = VivadoDiagnostics(
+                    exit_code=result.exit_code,
+                    timed_out=result.timed_out,
+                    part=manifest.part,
+                    jobs=self.vivado_jobs,
+                )
+                message = diagnostics.failure_message()
+            error = VivadoIntegrationError(message)
+            error.vivado_diagnostics = diagnostics
+            raise error
 
         record_build_success(Path(build_tcl))
         log_info_safe(

@@ -849,7 +849,7 @@ class TestVivadoRunner:
         monkeypatch.setattr(
             rep_mod,
             "run_vivado_with_error_reporting",
-            lambda *a, **k: (0, "ok"),
+            lambda *a, **k: rep_mod.VivadoRunResult(0, [], []),
         )
 
         (out_dir / "output").mkdir()
@@ -872,7 +872,9 @@ class TestVivadoRunner:
             write_build_manifest,
         )
 
-        write_build_manifest(out_dir, board=r.board, part="part", inputs=[build_tcl])
+        write_build_manifest(
+            out_dir, board=r.board, part="xc7a35tcsg325-2", inputs=[build_tcl]
+        )
 
         import pcileechfwgenerator.vivado_handling.pcileech_build_integration as pbi
 
@@ -880,11 +882,24 @@ class TestVivadoRunner:
         monkeypatch.setattr(
             rep_mod,
             "run_vivado_with_error_reporting",
-            lambda *a, **k: (1, "/tmp/err.txt"),
+            lambda *a, **k: rep_mod.VivadoRunResult(
+                1,
+                *rep_mod.VivadoErrorParser().parse_output(
+                    "\x1b[31mERROR: [DRC NSTD-1] Unspecified I/O standard\x1b[0m"
+                ),
+            ),
         )
 
-        with pytest.raises(VivadoIntegrationError):
+        (out_dir / "vivado_build.log").write_text(
+            "Command: route_design -directive Explore\n"
+        )
+        with pytest.raises(VivadoIntegrationError) as exc:
             r.run()
+        assert str(exc.value) == (
+            "Vivado build failed (rc=1) at route_design: 1 error; "
+            "first: [DRC NSTD-1] Unspecified I/O standard"
+        )
+        assert exc.value.vivado_diagnostics.part == "xc7a35tcsg325-2"
 
     def test_run_refuses_fallback_when_integration_fails(self, tmp_path, monkeypatch):
         out_dir = tmp_path / "out"
@@ -906,7 +921,7 @@ class TestVivadoRunner:
 
         def _runner(build_tcl, output_dir, exe, *a, **k):
             captured["tcl"] = build_tcl
-            return (0, "ok")
+            return rep_mod.VivadoRunResult(0, [], [])
 
         monkeypatch.setattr(rep_mod, "run_vivado_with_error_reporting", _runner)
 
@@ -967,3 +982,86 @@ class TestCreateVivadoRunner:
             device_config=cfg,
         )
         assert r.device_config == cfg
+
+
+@pytest.fixture
+def batch_process(monkeypatch):
+    """Stub the batch process, monitor, and timeout without a real child."""
+    from unittest.mock import Mock
+
+    process = Mock(pid=12345)
+    process.poll.return_value = 0
+    process.wait.return_value = 0
+    monkeypatch.setattr(rep_mod.subprocess, "Popen", Mock(return_value=process))
+    monkeypatch.setattr(
+        VivadoErrorReporter, "monitor_vivado_process", Mock(return_value=(0, [], []))
+    )
+    monkeypatch.delenv("PCILEECH_VIVADO_TIMEOUT", raising=False)
+    monkeypatch.setattr(rep_mod, "Timer", Mock())
+    monkeypatch.setattr(rep_mod.os, "killpg", Mock())
+    return process
+
+
+@pytest.mark.parametrize(
+    "setting", [None, "0", "-7", "1.5", "not a number", "", "9" * 30]
+)
+def test_vivado_timeout_is_opt_in(monkeypatch, tmp_path, batch_process, setting):
+    """Skip timer creation by default or for invalid environment values."""
+    from unittest.mock import Mock
+
+    warning = Mock()
+    monkeypatch.setattr(rep_mod, "log_warning_safe", warning)
+    if setting is not None:
+        monkeypatch.setenv("PCILEECH_VIVADO_TIMEOUT", setting)
+    result = rep_mod.run_vivado_with_error_reporting(
+        tmp_path / "build_all.tcl", tmp_path, "vivado"
+    )
+    assert result.exit_code == 0
+    assert not result.timed_out
+    rep_mod.Timer.assert_not_called()
+    assert warning.called == (setting is not None)
+
+
+@pytest.mark.parametrize("state", ["exited", "disappeared", "running"])
+def test_vivado_environment_timer_only_times_out_after_kill(
+    monkeypatch, tmp_path, batch_process, state
+):
+    """Arm the configured timer and guard group signals against process exit."""
+    monkeypatch.setenv("PCILEECH_VIVADO_TIMEOUT", " 120 ")
+    batch_process.poll.return_value = 0 if state == "exited" else None
+    if state == "disappeared":
+        rep_mod.os.killpg.side_effect = ProcessLookupError
+
+    timer = rep_mod.Timer.return_value
+    timer.start.side_effect = lambda: rep_mod.Timer.call_args.args[1]()
+    result = rep_mod.run_vivado_with_error_reporting(
+        tmp_path / "build_all.tcl", tmp_path, "vivado"
+    )
+    assert rep_mod.Timer.call_args.args[0] == 120
+    timer.start.assert_called_once()
+    timer.cancel.assert_called_once()
+    timer.join.assert_called_once()
+    batch_process.poll.assert_called_once()
+    assert rep_mod.os.killpg.called == (state != "exited")
+    assert result.timed_out == (state == "running")
+    assert result.exit_code == (-1 if state == "running" else 0)
+
+
+def test_vivado_monitor_failure_terminates_before_wait(tmp_path, batch_process):
+    """Terminate an undrained process and preserve failure even on exit zero."""
+    VivadoErrorReporter.monitor_vivado_process.return_value = (-1, [], [])
+    batch_process.poll.return_value = None
+
+    def wait():
+        rep_mod.os.killpg.assert_called_once_with(
+            batch_process.pid, rep_mod.signal.SIGKILL
+        )
+        return 0
+
+    batch_process.wait.side_effect = wait
+    result = rep_mod.run_vivado_with_error_reporting(
+        tmp_path / "build_all.tcl", tmp_path, "vivado"
+    )
+    assert result.exit_code == -1
+    assert result.monitor_failed
+    assert not result.timed_out

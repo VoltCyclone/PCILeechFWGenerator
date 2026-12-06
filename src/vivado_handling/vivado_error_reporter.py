@@ -6,15 +6,17 @@ This module provides comprehensive error detection, parsing, and reporting
 for Vivado builds with colored console output and detailed error analysis.
 """
 
-import logging
+import os
 import re
+import signal
 import subprocess
 import sys
 import time
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import List, Optional, Tuple, Union
+from threading import RLock, TIMEOUT_MAX, Timer, current_thread, main_thread
+from typing import Callable, List, Optional, Tuple, Union
 
 from pcileechfwgenerator.string_utils import (
     log_error_safe,
@@ -22,6 +24,66 @@ from pcileechfwgenerator.string_utils import (
     log_warning_safe,
     safe_format,
 )
+
+
+from ..log_config import get_logger
+
+logger = get_logger(__name__)
+
+# Vivado prints the Tcl error result before its "while executing" stack.
+# The echoed source and the subsequent stack frames may contain the same text.
+RUN_FAILURE_STEPS = {
+    "Synthesis failed": "synth_design",
+    "Post-route physical optimization failed": "phys_opt_design",
+    "Bitstream generation failed": "write_bitstream",
+}
+_GATE_PREFIXES = {
+    "timing": (
+        r"Routed (?:timing summary|(?:max|min) timing failed)"
+        r"|No (?:max|min) timing paths|WNS\b"
+    ),
+    "clock_coverage": r"(?:Cannot verify|Unqualified) clock coverage",
+    "drc": r"Unresolved DRC violation",
+    "cdc": r"Board CDC disposition|Unqualified critical CDC|XILINX_VIVADO is not set",
+    "bus_skew": r"Cannot verify bus-skew results|Unqualified bus skew",
+    "pcie_contract": (
+        r"Board PCIe contract|Expected exactly one board PCIe IP"
+        r"|Cannot preserve the board PCIe interface"
+    ),
+    "msix_layout": r"MSI-X\b",
+    "donor_ip_override": (
+        r"(?:PCILeechFWGenerator: )?(?:mandatory donor IP "
+        r"(?:override failed|read-back mismatch)|expected exactly one PCIe IP named)"
+    ),
+    "requester": (
+        r"(?:(?:Unqualified|Qualified|Invalid|Unsupported) )?Requester\b"
+        r"|Cannot preserve existing top-level generic"
+    ),
+    "ip_import": (
+        r"Failed to import IP|No staged IP definitions|Staged IP definition missing"
+    ),
+    "other": (
+        r"Bitstream not found at|Failed to copy bitstream"
+        r"|IP \S+ (?:references an unrecorded memory|lost initialization file"
+        r"|initialization differs from Stage 2|has disabled initialization)"
+        r"|Missing staged IP memory|Generated memory is not bound to an IP"
+    ),
+}
+_GATE_PATTERNS = {
+    gate: re.compile(pattern, re.I) for gate, pattern in _GATE_PREFIXES.items()
+}
+_DIAGNOSTIC_LINE = re.compile(
+    r"^(ERROR|CRITICAL WARNING|WARNING|INFO):\s*(?:\[([^\]]+)\]\s*)?(.*)$"
+)
+
+
+def classify_gate(message: str) -> str | None:
+    """Identify the gate from the expanded Tcl error result."""
+    message = message.removeprefix("Command failed: ")
+    return next(
+        (gate for gate, pattern in _GATE_PATTERNS.items() if pattern.match(message)),
+        None,
+    )
 
 
 class VivadoErrorType(Enum):
@@ -38,6 +100,20 @@ class VivadoErrorType(Enum):
     LICENSING_ERROR = "licensing"
     FILE_ERROR = "file"
     UNKNOWN_ERROR = "unknown"
+
+
+_GATE_CATEGORIES = {
+    "timing": VivadoErrorType.TIMING_ERROR,
+    "bus_skew": VivadoErrorType.TIMING_ERROR,
+    "clock_coverage": VivadoErrorType.CONSTRAINT_ERROR,
+    "drc": VivadoErrorType.CONSTRAINT_ERROR,
+    "cdc": VivadoErrorType.CONSTRAINT_ERROR,
+    "pcie_contract": VivadoErrorType.IP_ERROR,
+    "msix_layout": VivadoErrorType.IP_ERROR,
+    "donor_ip_override": VivadoErrorType.IP_ERROR,
+    "requester": VivadoErrorType.IP_ERROR,
+    "ip_import": VivadoErrorType.IP_ERROR,
+}
 
 
 class ErrorSeverity(Enum):
@@ -62,6 +138,7 @@ class VivadoError:
     details: Optional[str] = None
     suggested_fix: Optional[str] = None
     raw_message: Optional[str] = None
+    message_id: Optional[str] = None
 
     @property
     def location_str(self) -> str:
@@ -85,6 +162,18 @@ class VivadoError:
             ErrorSeverity.CRITICAL: "🚨",
         }
         return icons[self.severity]
+
+
+@dataclass(frozen=True)
+class VivadoRunResult:
+    """Process outcome, with messages in their original log order."""
+
+    exit_code: int | None
+    errors: list[VivadoError]
+    warnings: list[VivadoError]
+    timed_out: bool = False
+    started_at_ns: int | None = None
+    monitor_failed: bool = False
 
 
 class ColorFormatter:
@@ -203,13 +292,6 @@ class VivadoErrorParser:
         ],
     }
 
-    # Warning patterns
-    WARNING_PATTERNS = [
-        r"WARNING: \[(\w+) (\d+-\d+)\] (.*)",
-        r"CRITICAL WARNING: \[(\w+) (\d+-\d+)\] (.*)",
-        r"INFO: \[(\w+) (\d+-\d+)\] (.*)",
-    ]
-
     # PCILeech-specific error fixes
     ERROR_FIXES = {
         "Synth 8-6859": "Multi-driven net - check PCIe configuration space shadow logic or TLP handling",
@@ -263,7 +345,9 @@ class VivadoErrorParser:
                 content = f.read()
                 self._parse_content(content)
         except Exception as e:
-            logging.error(f"Failed to parse log file {log_path}: {e}")
+            log_error_safe(
+                logger, safe_format("Failed to parse Vivado log: {err}", err=str(e))
+            )
 
         return self.errors, self.warnings
 
@@ -279,7 +363,7 @@ class VivadoErrorParser:
         lines = content.split("\n")
 
         for line_num, line in enumerate(lines, 1):
-            line = line.strip()
+            line = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line).strip()
             if not line:
                 continue
 
@@ -296,22 +380,44 @@ class VivadoErrorParser:
 
     def _parse_error_line(self, line: str, line_num: int) -> Optional[VivadoError]:
         """Parse a single line for error patterns."""
+        diagnostic = _DIAGNOSTIC_LINE.match(line)
+        if not diagnostic:
+            gate = classify_gate(line)
+            if gate or line in RUN_FAILURE_STEPS:
+                category = _GATE_CATEGORIES.get(gate, VivadoErrorType.UNKNOWN_ERROR)
+                return VivadoError(category, ErrorSeverity.ERROR, line)
+            return None
+
+        level, message_id, message = diagnostic.groups()
         # Check error patterns
         for error_type, patterns in self.ERROR_PATTERNS.items():
             for pattern in patterns:
                 match = re.search(pattern, line, re.IGNORECASE)
                 if match:
-                    return self._create_error_from_match(
+                    error = self._create_error_from_match(
                         match, error_type, line, line_num
                     )
+                    error.message_id = message_id
+                    return error
 
-        # Check warning patterns
-        for pattern in self.WARNING_PATTERNS:
-            match = re.search(pattern, line, re.IGNORECASE)
-            if match:
-                return self._create_warning_from_match(match, line, line_num)
-
-        return None
+        severity = {
+            "ERROR": ErrorSeverity.ERROR,
+            "CRITICAL WARNING": ErrorSeverity.CRITICAL,
+            "WARNING": ErrorSeverity.WARNING,
+            "INFO": ErrorSeverity.INFO,
+        }[level]
+        category = VivadoErrorType.UNKNOWN_ERROR
+        if level == "ERROR" and message_id and message_id.startswith("Synth "):
+            category = VivadoErrorType.SYNTAX_ERROR
+        elif (
+            level in {"ERROR", "CRITICAL WARNING"}
+            and message_id
+            and message_id.startswith("DRC ")
+        ):
+            category = VivadoErrorType.CONSTRAINT_ERROR
+        return VivadoError(
+            category, severity, message, raw_message=line, message_id=message_id
+        )
 
     def _create_error_from_match(
         self, match, error_type: VivadoErrorType, line: str, line_num: int
@@ -321,9 +427,9 @@ class VivadoErrorParser:
 
         # Determine severity
         severity = ErrorSeverity.ERROR
-        if "CRITICAL WARNING" in line:
+        if line.startswith("CRITICAL WARNING:"):
             severity = ErrorSeverity.CRITICAL
-        elif "WARNING" in line:
+        elif line.startswith("WARNING:"):
             severity = ErrorSeverity.WARNING
 
         # Extract message and location
@@ -355,27 +461,6 @@ class VivadoErrorParser:
             file_path=file_path,
             line_number=line_number,
             suggested_fix=suggested_fix,
-            raw_message=line,
-        )
-
-    def _create_warning_from_match(
-        self, match, line: str, line_num: int
-    ) -> VivadoError:
-        """Create VivadoError from warning match."""
-        groups = match.groups()
-
-        severity = ErrorSeverity.WARNING
-        if "CRITICAL WARNING" in line:
-            severity = ErrorSeverity.CRITICAL
-        elif "INFO" in line:
-            severity = ErrorSeverity.INFO
-
-        message = groups[2] if len(groups) > 2 else line
-
-        return VivadoError(
-            error_type=VivadoErrorType.UNKNOWN_ERROR,
-            severity=severity,
-            message=message.strip(),
             raw_message=line,
         )
 
@@ -519,12 +604,17 @@ class VivadoErrorReporter:
         self.formatter = ColorFormatter(use_colors)
         self.parser = VivadoErrorParser()
         self.output_file = output_file
-        self.logger = logging.getLogger(__name__)
+        self.logger = logger
 
     def monitor_vivado_process(
-        self, process: subprocess.Popen, log_file: Optional[Path] = None
+        self,
+        process: subprocess.Popen,
+        log_file: Optional[Path] = None,
+        *,
+        poll: Callable[[], int | None] | None = None,
     ) -> Tuple[int, List[VivadoError], List[VivadoError]]:
         """Monitor a running Vivado process and report errors in real-time."""
+        poll = poll or process.poll
         errors = []
         warnings = []
 
@@ -533,7 +623,7 @@ class VivadoErrorReporter:
             if process.stdout:
                 while True:
                     output = process.stdout.readline()
-                    if output == "" and process.poll() is not None:
+                    if output == "" and poll() is not None:
                         break
                     if output:
                         line = output.strip()
@@ -549,15 +639,16 @@ class VivadoErrorReporter:
                             self._print_error_highlight(error)
 
             # Get return code
-            return_code = process.poll()
+            return_code = poll()
             if return_code is None:
                 return_code = 0
 
             # Parse log file if provided
             if log_file and log_file.exists():
                 log_errors, log_warnings = self.parser.parse_log_file(log_file)
-                errors.extend(log_errors)
-                warnings.extend(log_warnings)
+                # The same messages normally appear in stdout and the batch log.
+                if log_errors or log_warnings:
+                    return return_code, log_errors, log_warnings
 
             return return_code, errors, warnings
 
@@ -845,9 +936,7 @@ class VivadoErrorReporter:
             failed = return_code != 0
 
         if not failed and total_errors == 0 and total_warnings == 0:
-            log_info_safe(
-                self.logger, "Build completed successfully", prefix="VIVADO"
-            )
+            log_info_safe(self.logger, "Build completed successfully", prefix="VIVADO")
             return
 
         if total_errors > 0:
@@ -900,15 +989,39 @@ def create_enhanced_vivado_runner(
     return VivadoErrorReporter(use_colors=use_colors, output_file=log_file)
 
 
-# Example usage functions
+def _filesystem_now_ns(directory: Path) -> int:
+    """Return the run start time on the clock that stamps files in *directory*.
+
+    Logs and reports are judged current by comparing their mtime with this
+    value. ``time.time_ns()`` can run a few milliseconds ahead of the coarse
+    clock ext4 uses for mtimes, and a network mount can be skewed further, so
+    a file Vivado writes right after launch could look older than the launch.
+    Stamping a marker file puts both sides of the comparison on one clock.
+    """
+    marker = directory / ".vivado_run_started"
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        marker.write_bytes(b"")
+        return marker.stat().st_mtime_ns
+    except OSError:
+        return time.time_ns()
+
+
+def _current_log(path: Path, started_at_ns: int) -> bool:
+    try:
+        return path.stat().st_mtime_ns >= started_at_ns
+    except OSError:
+        return False
+
+
 def run_vivado_with_error_reporting(
     tcl_script: Path,
     output_dir: Path,
     vivado_executable: Optional[str] = None,
     vivado_jobs: int = 4,
-    vivado_timeout: int = 3600,
-) -> Tuple[int, str]:
-    """Run Vivado with enhanced error reporting."""
+    vivado_timeout: int | None = None,
+) -> VivadoRunResult:
+    """Run Vivado and expose the parsed build messages."""
     # Avoid circular import by dynamically importing only when needed
     if not vivado_executable:
         # Import locally to prevent circular imports
@@ -923,7 +1036,22 @@ def run_vivado_with_error_reporting(
         if not vivado_executable:
             raise FileNotFoundError("Vivado executable not found")
 
+    if vivado_timeout is None and "PCILEECH_VIVADO_TIMEOUT" in os.environ:
+        setting = os.environ["PCILEECH_VIVADO_TIMEOUT"].strip()
+        try:
+            if (
+                not re.fullmatch(r"[0-9]+", setting)
+                or not 0 < int(setting) <= TIMEOUT_MAX
+            ):
+                raise ValueError
+            vivado_timeout = int(setting)
+        except ValueError:
+            log_warning_safe(
+                logger, "Ignoring PCILEECH_VIVADO_TIMEOUT: expected positive seconds"
+            )
+
     # Setup error reporter
+    output_dir = output_dir.resolve()
     log_file = output_dir / "vivado_build.log"
     reporter = VivadoErrorReporter(
         use_colors=True, output_file=output_dir / "error_report.txt"
@@ -935,10 +1063,12 @@ def run_vivado_with_error_reporting(
         "-mode",
         "batch",
         "-source",
-        str(tcl_script),
+        str(tcl_script.resolve()),
         "-log",
         str(log_file),
     ]
+
+    started_at_ns = _filesystem_now_ns(output_dir)
 
     # Note: -jobs parameter is not supported at Vivado command line level
     # It should only be used within TCL scripts with launch_runs command
@@ -950,41 +1080,106 @@ def run_vivado_with_error_reporting(
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            errors="replace",
             cwd=output_dir,
+            start_new_session=True,
         )
+    except OSError as exc:
+        log_error_safe(logger, safe_format("Failed to run Vivado: {err}", err=str(exc)))
+        return VivadoRunResult(None, [], [], started_at_ns=started_at_ns)
 
-        # Monitor process with error reporting
-        return_code, errors, warnings = reporter.monitor_vivado_process(
-            process, log_file
-        )
+    timed_out = False
+    process_lock = RLock()
 
-        # Check if process exceeded timeout
-        if return_code == 0 or return_code is None:
+    def poll() -> int | None:
+        with process_lock:
+            return process.poll()
+
+    def kill_process_group() -> bool:
+        # Do not let the monitor reap the PID between the check and signal.
+        with process_lock:
+            if process.poll() is not None:
+                return False
             try:
-                # Wait for process completion with timeout
-                process.wait(timeout=vivado_timeout)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                error_msg = (
-                    f"Vivado process exceeded timeout of {vivado_timeout} seconds"
-                )
-                logging.error(error_msg)
-                return -1, error_msg
+                # Vivado's run children may still hold the stdout pipe open.
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                return False
+            return True
 
-        # Generate comprehensive report
+    def enforce_timeout() -> None:
+        nonlocal timed_out
+        timed_out = kill_process_group()
+
+    def terminate(signum, frame) -> None:
+        # TUI cancellation sends SIGTERM to the parent CLI's process group.
+        # Vivado runs in its own group so a timeout can kill its children.
+        if not callable(previous_term_handler):
+            # Unwind a possibly interrupted poll before checking the PID.
+            raise SystemExit(128 + signum)
+        kill_process_group()
+        previous_term_handler(signum, frame)
+
+    timer = (
+        Timer(vivado_timeout, enforce_timeout) if vivado_timeout is not None else None
+    )
+    previous_term_handler = signal.getsignal(signal.SIGTERM)
+    forward_term = (
+        current_thread() is main_thread() and previous_term_handler != signal.SIG_IGN
+    )
+    if forward_term:
+        signal.signal(signal.SIGTERM, terminate)
+    if timer is not None:
+        timer.start()
+    try:
+        try:
+            monitor_code, errors, warnings = reporter.monitor_vivado_process(
+                process, poll=poll
+            )
+            monitor_failed = monitor_code == -1
+            if monitor_failed:
+                # No reader remains to drain stdout, so reap after terminating.
+                kill_process_group()
+        finally:
+            if timer is not None:
+                timer.cancel()
+                timer.join()
+        return_code = process.wait()
+    except BaseException:
+        kill_process_group()
+        process.wait()
+        raise
+    finally:
+        if forward_term:
+            signal.signal(signal.SIGTERM, previous_term_handler)
+
+    if _current_log(log_file, started_at_ns):
+        log_errors, log_warnings = reporter.parser.parse_log_file(log_file)
+        # Preserve stdout-only Tcl failures if the killed child could not
+        # flush its log. Otherwise the file is the authoritative copy.
+        if len(log_errors) >= len(errors) and (log_errors or log_warnings):
+            errors, warnings = log_errors, log_warnings
+
+    if monitor_failed or timed_out:
+        return_code = -1
+    if timed_out:
+        log_error_safe(logger, f"Vivado exceeded its {vivado_timeout}-second timeout")
+
+    try:
         report = reporter.generate_error_report(
             errors, warnings, "Build", output_dir / "error_report.txt"
         )
-
-        # Print summary (verdict follows the real exit code, not error count)
+        if return_code != 0:
+            print(report)
         reporter.print_summary(errors, warnings, return_code)
+    except Exception as exc:
+        log_error_safe(
+            logger, safe_format("Failed to report Vivado result: {err}", err=str(exc))
+        )
 
-        return return_code, report
-
-    except Exception as e:
-        error_msg = f"Failed to run Vivado: {e}"
-        logging.error(error_msg)
-        return -1, error_msg
+    return VivadoRunResult(
+        return_code, errors, warnings, timed_out, started_at_ns, monitor_failed
+    )
 
 
 if __name__ == "__main__":
