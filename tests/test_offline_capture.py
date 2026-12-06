@@ -623,7 +623,7 @@ def test_reuse_with_present_donor_stays_live(tmp_path, monkeypatch):
     ("state", "message"),
     [
         ("valid", "Capture already present, reusing"),
-        ("different-bdf", "does not match the requested donor"),
+        ("different-bdf", "not the requested donor"),
         ("partial", "partial capture"),
         ("invalid", "missing or unreadable msix_data.json"),
     ],
@@ -667,9 +667,11 @@ def test_host_collect_only_existing_capture(tmp_path, monkeypatch, state, messag
     template.assert_not_called()
     output = log.call_args.args[1]
     assert message in output
-    if not valid:
-        assert "Pass a different --datastore or remove that directory" in output
-        assert str(datastore) in output
+    if state in ("different-bdf", "invalid"):
+        # A rejected capture is named once, and the advice never says to delete it.
+        assert output.count(str(datastore)) == 1
+        assert "remove that directory" not in output
+        assert "new --datastore" in output
     assert {path.name: path.read_bytes() for path in datastore.iterdir()} == contents
 
 

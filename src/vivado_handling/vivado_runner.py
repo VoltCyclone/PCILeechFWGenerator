@@ -84,6 +84,7 @@ class VivadoRunner:
         # Extract version from path (simple heuristic)
         self.vivado_version: str = self._extract_version_from_path(vivado_path)
         self.prefix: str = prefix
+        self.diagnostics: VivadoDiagnostics | None = None
 
     def _extract_version_from_path(self, path: str) -> str:
         """Extract Vivado version from installation path."""
@@ -168,6 +169,7 @@ class VivadoRunner:
         Raises:
             VivadoIntegrationError: If Vivado integration fails
         """
+        self.diagnostics = None
         # Ensure IP artifacts are writable/unlocked before Vivado touches them
         self._prepare_ip_artifacts()
 
@@ -259,6 +261,20 @@ class VivadoRunner:
             raise error
 
         record_build_success(Path(build_tcl))
+        try:
+            from ..telemetry import is_enabled
+
+            if is_enabled():
+                self.diagnostics = build_vivado_diagnostics(
+                    result,
+                    self.output_dir,
+                    build_dir=Path(build_tcl).parent,
+                    board=manifest.board,
+                    part=manifest.part,
+                    jobs=self.vivado_jobs,
+                )
+        except Exception:  # noqa: BLE001 - best effort after recording the bitstream
+            pass
         log_info_safe(
             self.logger,
             "Vivado implementation finished successfully ✓",

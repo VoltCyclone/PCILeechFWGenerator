@@ -845,19 +845,42 @@ class TestVivadoRunner:
         # their real modules.
         import pcileechfwgenerator.vivado_handling.pcileech_build_integration as pbi
 
+        log = (
+            "WARNING: [Vivado 12-1] Warning\n"
+            "CRITICAL WARNING: [Timing 38-282] Review timing\n"
+            "Command: write_bitstream image.bit\n"
+        )
+        messages, warnings = rep_mod.VivadoErrorParser().parse_output(log)
         monkeypatch.setattr(pbi, "integrate_pcileech_build", lambda *a, **k: build_tcl)
         monkeypatch.setattr(
             rep_mod,
             "run_vivado_with_error_reporting",
-            lambda *a, **k: rep_mod.VivadoRunResult(0, [], []),
+            lambda *a, **k: rep_mod.VivadoRunResult(0, messages, warnings),
         )
 
         (out_dir / "output").mkdir()
         (out_dir / "output" / "image.bit").write_bytes(b"test artifact")
         (out_dir / "reports").mkdir()
         (out_dir / "reports" / "tool_version.txt").write_text("test tool")
-        # Should not raise.
+        (out_dir / "vivado_build.log").write_text(log)
+        (out_dir / "reports" / "timing_summary.rpt").write_text(
+            "WNS(ns) TNS(ns) TNS Failing Endpoints\n"
+            "0.5     0.0     0\n"
+        )
+        runs = out_dir / "vivado_project" / f"pcileech_{r.board}.runs" / "impl_1"
+        runs.mkdir(parents=True)
+        (runs / "top_utilization_placed.rpt").write_text(
+            "| Slice LUTs | 20 | 0 | 0 | 100 | 20.0 |\n"
+        )
+        monkeypatch.setattr("pcileechfwgenerator.telemetry.is_enabled", lambda: True)
         assert r.run() is None
+        assert r.diagnostics.exit_code == 0
+        assert r.diagnostics.gate is None
+        assert r.diagnostics.last_step == "write_bitstream"
+        assert r.diagnostics.warning_count == r.diagnostics.critical_warning_count == 1
+        assert r.diagnostics.message_ids == {"Timing 38-282": 1}
+        assert r.diagnostics.timing["wns_ns"] == 0.5
+        assert r.diagnostics.utilization["lut_pct"] == 20.0
 
     def test_run_nonzero_raises(self, tmp_path, monkeypatch):
         out_dir = tmp_path / "out"

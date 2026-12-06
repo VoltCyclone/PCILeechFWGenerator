@@ -54,12 +54,13 @@ CaptureTrust = Literal["live", "verified", "unverified"]
 class SnapshotError(ConfigurationError):
     """A saved donor capture cannot safely be used by the requested build."""
 
-    def __init__(self, reason: str) -> None:
-        super().__init__(
-            f"Donor capture rejected: {reason}. "
-            "Collect the requested donor into a new --datastore directory; "
-            "existing captures are never overwritten."
-        )
+    def __init__(self, reason: str, hint: str | None = None) -> None:
+        if hint is None:
+            hint = (
+                "Collect the requested donor into a new --datastore directory; "
+                "existing captures are never overwritten."
+            )
+        super().__init__(f"Donor capture rejected: {reason}. {hint}")
 
 
 def normalize_bdf(value: str) -> str:
@@ -347,7 +348,16 @@ def load_snapshot(
     """
     context, identity, config = _read_capture(context_path)
     if identity.bdf != normalize_bdf(expected_bdf):
-        raise SnapshotError("capture PCI address does not match the requested donor")
+        captured = identity.bdf
+        raise SnapshotError(
+            f"the capture in datastore "
+            f"{json.dumps(str(context_path.parent.absolute()), ensure_ascii=False)} "
+            f"is of the device at {captured}, not the requested donor --bdf {expected_bdf}",
+            hint=f"If {captured} is the donor you want, rerun with "
+            f"--bdf {captured}. To build a different donor, or if the card moved "
+            "to another slot and its address changed, collect it into a new "
+            "--datastore directory. Existing captures are never overwritten.",
+        )
     msix, msix_identity, msix_config = _read_capture(msix_path)
     if msix_identity != identity or msix_config != config:
         raise SnapshotError(

@@ -2,7 +2,11 @@
 
 import io
 import json
+import re
+import stat
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from pcileechfwgenerator import telemetry
@@ -12,6 +16,9 @@ from pcileechfwgenerator.exceptions import ConfigurationError
 # (VoltCyclone/pcileech-telemetry-worker). Change both together.
 TOP_LEVEL_KEYS = {
     "schema",
+    "kind",
+    "install_id",
+    "outcome",
     "vivado",
     "version",
     "python",
@@ -58,7 +65,8 @@ FRAME_KEYS = {"module", "function", "line"}
 
 
 @pytest.fixture(autouse=True)
-def clean_state(monkeypatch):
+def clean_state(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     for var in ("PCILEECH_TELEMETRY", "PCILEECH_TELEMETRY_URL", "DO_NOT_TRACK"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(telemetry, "_cli_opt_out", False)
@@ -159,7 +167,10 @@ class TestReport:
     def test_schema_matches_worker(self, tmp_path):
         report = telemetry.build_report(_raise_from_donor_path(tmp_path))
         assert set(report) == TOP_LEVEL_KEYS
-        assert report["schema"] == 2
+        assert report["schema"] == 3
+        assert report["kind"] == "error"
+        assert report["outcome"] is None
+        assert re.fullmatch(r"[0-9a-f]{32}", report["install_id"])
         assert report["vivado"] is None
         assert set(report["error"]) == ERROR_KEYS
         assert set(report["env"]) == ENV_KEYS
@@ -764,3 +775,160 @@ def test_vivado_scrubs_free_text_and_preserves_io(raw, expected):
     """Redact free-text donor values and preserve diagnostic terminology."""
     assert telemetry.scrub_message(raw) == expected
     assert telemetry.scrub_message(expected) == expected
+
+
+def test_success_preview_schema(monkeypatch, capsys):
+    """Render the full schema with sanitized Vivado metrics."""
+    from pcileechfwgenerator.vivado_handling.vivado_diagnostics import VivadoDiagnostics
+
+    monkeypatch.setenv("PCILEECH_TELEMETRY", "preview")
+    diagnostics = VivadoDiagnostics(
+        exit_code=0,
+        last_step="write_bitstream",
+        critical_warning_count=1,
+        message_ids={"Timing 38-282": 1},
+        timing={"wns_ns": 0.5, "tns_ns": 0, "failing_endpoints": 0},
+        utilization={"lut_pct": 20.0},
+    )
+    assert telemetry.report_success("vivado", 60, diagnostics) is None
+    report = json.loads(capsys.readouterr().err)
+    assert set(report) == TOP_LEVEL_KEYS
+    assert report["schema"] == 3
+    assert report["kind"] == "success"
+    assert report["error"] is None
+    assert report["outcome"] == {"final_stage": "vivado", "duration_bucket": "1-5m"}
+    assert report["vivado"]["exit_code"] == 0
+    assert report["vivado"]["gate"] is None
+    assert report["vivado"]["last_step"] == "write_bitstream"
+    assert report["vivado"]["message_ids"] == {"Timing 38-282": 1}
+    assert report["vivado"]["timing"]["wns_ns"] == 0.5
+    assert report["vivado"]["utilization"]["lut_pct"] == 20.0
+    assert report["install_id"] == telemetry.build_report(RuntimeError())["install_id"]
+
+
+@pytest.mark.parametrize(
+    ("seconds", "bucket"),
+    [
+        (59.999, "<1m"),
+        (60, "1-5m"),
+        (299.999, "1-5m"),
+        (300, "5-15m"),
+        (899.999, "5-15m"),
+        (900, "15-30m"),
+        (1799.999, "15-30m"),
+        (1800, "30-60m"),
+        (3599.999, "30-60m"),
+        (3600, "1-2h"),
+        (7200, "1-2h"),
+        (7200.001, ">2h"),
+    ],
+)
+def test_duration_boundaries(seconds, bucket):
+    """Assign exact thresholds to the documented duration buckets."""
+    assert telemetry._duration_bucket(seconds) == bucket
+
+
+def test_install_id_permissions_and_reuse(tmp_path, monkeypatch):
+    """Persist one private ID and reuse it without generating another."""
+    path = tmp_path / "config" / "pcileechfwgenerator" / "install_id"
+    value = telemetry._install_id()
+    assert re.fullmatch(r"[0-9a-f]{32}", value)
+    assert path.read_text() == value
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    generate = Mock(side_effect=AssertionError("ID already exists"))
+    monkeypatch.setattr(telemetry, "uuid4", generate)
+    assert telemetry._install_id() == value
+    generate.assert_not_called()
+
+
+def test_install_id_created_under_sudo_belongs_to_the_sudo_user(tmp_path, monkeypatch):
+    """Hand root-created ~/.config entries back so non-sudo runs can read them."""
+    chown = Mock()
+    monkeypatch.setattr(telemetry.os, "chown", chown)
+    monkeypatch.setattr(telemetry.os, "geteuid", lambda: 0)
+    monkeypatch.setenv("SUDO_UID", "1000")
+    monkeypatch.setenv("SUDO_GID", "1001")
+    config = tmp_path / "config"
+    assert telemetry._install_id()
+    owned = {call.args[0] for call in chown.call_args_list}
+    assert owned == {
+        config,
+        config / "pcileechfwgenerator",
+        config / "pcileechfwgenerator" / "install_id",
+    }
+    assert {call.args[1:3] for call in chown.call_args_list} == {(1000, 1001)}
+    # tmp_path existed already, so it is never chowned.
+    assert tmp_path not in owned
+
+    chown.reset_mock()
+    assert telemetry._install_id()
+    chown.assert_not_called()
+
+
+def test_install_id_not_chowned_without_sudo(tmp_path, monkeypatch):
+    """Leave ownership alone for a plain root or non-root run."""
+    chown = Mock()
+    monkeypatch.setattr(telemetry.os, "chown", chown)
+    monkeypatch.delenv("SUDO_UID", raising=False)
+    monkeypatch.delenv("SUDO_GID", raising=False)
+    monkeypatch.setattr(telemetry.os, "geteuid", lambda: 0)
+    assert telemetry._install_id()
+    chown.assert_not_called()
+
+
+def test_install_id_is_null_when_config_directory_is_unwritable(tmp_path, monkeypatch):
+    """Keep reporting when the ID cannot be saved."""
+    config = tmp_path / "config"
+    config.mkdir()
+    config.chmod(0o500)
+    # Also simulate EACCES when pytest is invoked by root.
+    monkeypatch.setattr(Path, "mkdir", Mock(side_effect=PermissionError))
+    assert telemetry.build_report(RuntimeError())["install_id"] is None
+
+
+@pytest.mark.parametrize("control", ["cli", "DO_NOT_TRACK", "PCILEECH_TELEMETRY"])
+def test_opt_out_never_creates_install_id(tmp_path, monkeypatch, control):
+    """Honor every opt-out before touching the ID directory."""
+    if control == "cli":
+        telemetry.configure(opt_out=True)
+    else:
+        monkeypatch.setenv(control, "1" if control == "DO_NOT_TRACK" else "0")
+    assert telemetry.report_success("collect", 1) is None
+    assert telemetry.report_exception(RuntimeError()) is None
+    assert not (tmp_path / "config").exists()
+
+
+@pytest.mark.parametrize("failure", [OSError, KeyboardInterrupt, SystemExit])
+def test_success_report_never_raises(monkeypatch, failure):
+    """Keep success reporting failures out of the build result."""
+    monkeypatch.setattr(telemetry, "_submit", Mock(side_effect=failure))
+    assert telemetry.report_success("template", 1) is None
+
+
+@pytest.mark.parametrize(
+    ("rc", "options", "stage"),
+    [
+        (0, {"host_collect_only": True}, "collect"),
+        (0, {"templates_only": True}, "template"),
+        (0, {}, "vivado"),
+        (1, {}, None),
+    ],
+)
+def test_direct_build_reports_success_once_without_changing_rc(
+    monkeypatch, rc, options, stage
+):
+    """Report once on success and preserve the pipeline return code."""
+    import pcileech
+
+    args = SimpleNamespace(command="build", **options)
+    monkeypatch.setattr(pcileech, "_run_build_pipeline", Mock(return_value=rc))
+    clock = SimpleNamespace(monotonic=Mock(side_effect=[10, 20]))
+    monkeypatch.setattr(pcileech, "time", clock)
+    report = Mock(side_effect=RuntimeError("report failed"))
+    monkeypatch.setattr(telemetry, "report_success", report)
+    assert pcileech.handle_build(args) == rc
+    if stage:
+        report.assert_called_once_with(stage, 10, None)
+    else:
+        report.assert_not_called()

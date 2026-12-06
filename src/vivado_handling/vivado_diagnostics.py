@@ -44,7 +44,7 @@ class VivadoDiagnosticError:
 
 @dataclass(frozen=True)
 class VivadoDiagnostics:
-    """Record the local evidence available for a failed Vivado run."""
+    """Record the local evidence available for a Vivado run."""
 
     exit_code: int | None = None
     timed_out: bool = False
@@ -187,7 +187,9 @@ def build_vivado_diagnostics(
                 gate, gate_message = classification, error.message
             failed_step = RUN_FAILURE_STEPS.get(error.message, failed_step)
 
-    if result.monitor_failed:
+    if result.exit_code == 0:
+        gate = gate_message = None
+    elif result.monitor_failed:
         last_step = "unknown"
         gate = gate_message = None
     elif gate:
@@ -231,7 +233,14 @@ def build_vivado_diagnostics(
         error_count=len(errors),
         critical_warning_count=len(messages) - len(errors),
         warning_count=sum(w.severity == ErrorSeverity.WARNING for w in warnings),
-        message_ids=dict(Counter(e.message_id for e in messages if e.message_id)),
+        message_ids=dict(
+            Counter(
+                e.message_id
+                for e in messages
+                if e.message_id
+                and (result.exit_code != 0 or e.severity == ErrorSeverity.CRITICAL)
+            )
+        ),
         errors=tuple(
             VivadoDiagnosticError(
                 error.message_id, error.error_type.value, error.message

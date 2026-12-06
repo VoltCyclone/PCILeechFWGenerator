@@ -14,6 +14,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -903,13 +904,18 @@ def _add_error_reporting_flags(parser, *, default) -> None:
         "--report-errors",
         action="store_true",
         default=default,
-        help="Compatibility flag. Anonymous error reporting is enabled by default.",
+        help=(
+            "Compatibility flag. Anonymous error and build success reports are "
+            "enabled by default. Success reports include board, version, stage, "
+            "duration bucket and available Vivado timing/utilization. A random "
+            "anonymous install ID links error and success reports from this install."
+        ),
     )
     parser.add_argument(
         "--no-report-errors",
         action="store_true",
         default=default,
-        help="Disable anonymous error reporting for this run.",
+        help="Disable anonymous error and build success reports for this run.",
     )
 
 
@@ -1149,17 +1155,43 @@ def run_offline_build(args: argparse.Namespace) -> int:
     args.bdf = snapshot.identity.bdf
     args.datastore = str(source)
     args.from_capture = str(source)
-    if args.container_mode == "container" and not args.local:
-        rc = run_container_templating(args)
-    else:
-        rc = run_local_templating(args)
+    use_container = args.container_mode == "container" and not args.local
+    rc = run_container_templating(args) if use_container else run_local_templating(args)
     if rc:
         return rc
-    return 0 if args.templates_only else run_host_vivado(args)
+    if args.templates_only:
+        _set_stage("template", "container" if use_container else "local")
+        return 0
+    rc = run_host_vivado(args)
+    if rc == 0:
+        _set_stage("vivado", "host")
+    return rc
 
 
 def handle_build(args):
-    """Handle CLI build mode."""
+    """Run a build and report the successful completion of its final stage."""
+    started = time.monotonic()
+    _configure_telemetry(args)
+    args._vivado_diagnostics = None
+    rc = _run_build_pipeline(args)
+    if rc == 0:
+        try:
+            from pcileechfwgenerator.telemetry import report_success
+
+            if getattr(args, "host_collect_only", False):
+                stage = "collect"
+            elif getattr(args, "templates_only", False):
+                stage = "template"
+            else:
+                stage = "vivado"
+            report_success(stage, time.monotonic() - started, args._vivado_diagnostics)
+        except (Exception, KeyboardInterrupt):
+            pass  # Reporting must not change the build result.
+    return rc
+
+
+def _run_build_pipeline(args):
+    """Handle the build stages and their failures."""
     logger = get_logger(__name__)
     try:
         validate_build_options(args)
@@ -1238,15 +1270,15 @@ def handle_build(args):
             log_error_safe(
                 logger,
                 safe_format(
-                    "Cannot reuse capture in {path}: {error}. Pass a different "
-                    "--datastore or remove that directory and rerun.",
-                    path=str(datastore),
+                    "Cannot reuse capture{where}: {error}",
+                    where="" if str(datastore) in str(error) else f" in {datastore}",
                     error=str(error),
                 ),
                 prefix="BUILD",
             )
             return 1
         if host_only:
+            _set_stage("collect", "host")
             log_info_safe(logger, "Capture already present, reusing", prefix="BUILD")
             return 0
         if donor_absent:
@@ -1875,6 +1907,7 @@ def run_host_vivado(args):
         vivado_jobs=getattr(args, "vivado_jobs", 4),
     )
     runner.run()
+    args._vivado_diagnostics = getattr(runner, "diagnostics", None)
     return 0
 
 
