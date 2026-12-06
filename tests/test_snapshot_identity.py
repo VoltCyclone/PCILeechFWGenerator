@@ -652,3 +652,41 @@ def test_build_fallback_subsystem_fields(ctx, expected):
     assert (fields["subsystem_vendor_id"], fields["subsystem_device_id"]) == expected
     if expected[0] is not None:
         assert fields["subsystem_vendor_id_int"] == int(expected[0], 16)
+
+
+def test_address_mismatch_explains_recovery_and_scrubs_identifiers(
+    tmp_path, monkeypatch, caplog
+):
+    """Show recovery options locally and redact both addresses and datastore."""
+    import pcileech
+    from pcileechfwgenerator.telemetry import scrub_message
+
+    datastore = tmp_path / 'Saved "donor" capture'
+    datastore.mkdir()
+    make_snapshot(datastore, bdf="0000:63:00.0")
+    with pytest.raises(SnapshotError) as error:
+        read_snapshot(datastore, "0000:03:00.0")
+
+    message = str(error.value)
+    assert message == (
+        "Donor capture rejected: the capture in datastore "
+        f"{json.dumps(str(datastore))} is of the device at 0000:63:00.0, not the "
+        "requested donor --bdf 0000:03:00.0. If 0000:63:00.0 is the donor you want, rerun "
+        "with --bdf 0000:63:00.0. To build a different donor, or if the card "
+        "moved to another slot and its address changed, collect it into a new "
+        "--datastore directory. Existing captures are never overwritten."
+    )
+    monkeypatch.setattr(pcileech, "get_available_boards", lambda: ["test-board"])
+    args = SimpleNamespace(
+        board="test-board", bdf="0000:03:00.0", datastore=str(datastore), local=True
+    )
+    assert pcileech.handle_build(args) == 1
+    assert f"Build failed: {message}" in caplog.messages
+
+    scrubbed = scrub_message(message)
+    assert scrubbed.count("<bdf>") == 4
+    assert '"<path>"' in scrubbed
+    assert "Saved" not in scrubbed
+    assert str(tmp_path) not in scrubbed
+    assert "0000:63:00.0" not in scrubbed
+    assert "0000:03:00.0" not in scrubbed

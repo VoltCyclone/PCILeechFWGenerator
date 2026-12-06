@@ -1,4 +1,4 @@
-"""Anonymous crash reporting.
+"""Anonymous error and build success reporting.
 
 Enabled by default. Disable with ``--no-report-errors`` or set
 ``PCILEECH_TELEMETRY`` to 0, false, no, or off.
@@ -30,18 +30,23 @@ import shutil
 import subprocess  # nosec B404 - argv-only version probes below
 import sys
 import sysconfig
+import tempfile
 import threading
 import traceback
 import urllib.request
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional, TYPE_CHECKING
+from uuid import uuid4
 
 from .log_config import get_logger
 from .string_utils import log_info_safe, log_warning_safe, safe_format
 
+if TYPE_CHECKING:
+    from .vivado_handling.vivado_diagnostics import VivadoDiagnostics
+
 logger = get_logger(__name__)
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 DEFAULT_ENDPOINT = "https://telemetry.voltcyclone.info/v1/report"
 _TIMEOUT_SECONDS = 3.0
 # Hard cap on the whole send, DNS included: urlopen's timeout is per socket
@@ -121,6 +126,8 @@ _KNOWN_FILES = frozenset(
 # vendor_10de, VEN_10EC), which \b treats as part of the word.
 # The Worker (src/validate.ts) applies the same list; change both together.
 _SCRUB_RULES: tuple[tuple[re.Pattern[str], Any], ...] = (
+    # The capture mismatch formats its datastore as a JSON string.
+    (re.compile(r'( in datastore )"(?:\\.|[^"\\])*(?:"|\\?$)'), r'\1"<path>"'),
     (re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]"), ""),
     (
         re.compile(r"\b[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}\b"),
@@ -345,10 +352,88 @@ def _env_setting() -> str:
 
 
 def is_enabled() -> bool:
-    """Whether anonymous error reporting is enabled."""
+    """Return whether anonymous reporting is enabled."""
     if os.environ.get("DO_NOT_TRACK", "").strip().lower() in _TRUTHY:
         return False
     return not _cli_opt_out and _env_setting() not in _FALSY
+
+
+def _install_id() -> str | None:
+    """Read or atomically publish the random ID shared by this install."""
+    try:
+        if not is_enabled():
+            return None
+        xdg_config = os.environ.get("XDG_CONFIG_HOME")
+        config = Path(xdg_config) if xdg_config else Path.home() / ".config"
+        path = config / "pcileechfwgenerator" / "install_id"
+        try:
+            with path.open("rb") as handle:
+                value = handle.read(33)
+        except FileNotFoundError:
+            created = _make_private_dirs(path.parent)
+            value = uuid4().hex.encode("ascii")
+            with tempfile.NamedTemporaryFile(dir=path.parent) as handle:
+                handle.write(value)
+                handle.flush()
+                try:
+                    os.link(handle.name, path)
+                    created.append(path)
+                except FileExistsError:
+                    with path.open("rb") as existing:
+                        value = existing.read(33)
+            _give_to_sudo_user(created)
+        return value.decode("ascii") if re.fullmatch(rb"[0-9a-f]{32}", value) else None
+    except Exception:  # noqa: BLE001 - an unavailable ID never blocks reporting
+        return None
+
+
+def _make_private_dirs(directory: Path) -> list[Path]:
+    """Create *directory* and missing parents as 0700; return the ones created."""
+    missing: list[Path] = []
+    current = directory
+    while not current.exists():
+        missing.append(current)
+        current = current.parent
+    created: list[Path] = []
+    for path in reversed(missing):
+        try:
+            path.mkdir(mode=0o700)
+            created.append(path)
+        except FileExistsError:
+            pass
+    return created
+
+
+def _give_to_sudo_user(paths: list[Path]) -> None:
+    """Hand files root created in the user's home back to the sudo user.
+
+    The tool runs as ``sudo -E``, which keeps the user's HOME. Root-owned
+    ~/.config entries would break later non-sudo runs (and other tools), and
+    the same install would report different IDs with and without sudo.
+    """
+    uid, gid = os.environ.get("SUDO_UID"), os.environ.get("SUDO_GID")
+    if not paths or os.geteuid() != 0 or not (uid and gid):
+        return
+    if not (uid.isdigit() and gid.isdigit()):
+        return
+    for path in paths:
+        try:
+            os.chown(path, int(uid), int(gid), follow_symlinks=False)
+        except OSError:
+            pass
+
+
+def _duration_bucket(seconds: float) -> str:
+    for limit, label in (
+        (60, "<1m"),
+        (300, "1-5m"),
+        (900, "5-15m"),
+        (1800, "15-30m"),
+        (3600, "30-60m"),
+    ):
+        if seconds < limit:
+            return label
+    return "1-2h" if seconds <= 7200 else ">2h"
 
 
 def _cap(text: str, limit: int = _MAX_MESSAGE) -> str:
@@ -771,18 +856,21 @@ def _clamp_float(value: Any, low: float, high: float) -> float | None:
     return None
 
 
-def _vivado_report(exc: BaseException) -> dict[str, Any] | None:
+def _vivado_report(
+    exc: BaseException | None, diagnostics: VivadoDiagnostics | None = None
+) -> dict[str, Any] | None:
     from .vivado_handling.vivado_diagnostics import MESSAGE_ID, STEPS, VivadoDiagnostics
     from .vivado_handling.vivado_error_reporter import VivadoErrorType
 
     seen = set()
-    while exc is not None and id(exc) not in seen:
+    while diagnostics is None and exc is not None and id(exc) not in seen:
         seen.add(id(exc))
         diagnostics = getattr(exc, "vivado_diagnostics", None)
         if isinstance(diagnostics, VivadoDiagnostics):
             break
+        diagnostics = None
         exc = _visible_cause(exc)
-    else:
+    if diagnostics is None:
         return None
 
     categories = {category.value for category in VivadoErrorType}
@@ -859,16 +947,12 @@ def _vivado_report(exc: BaseException) -> dict[str, Any] | None:
     }
 
 
-def build_report(exc: BaseException) -> dict[str, Any]:
-    """Assemble the allowlisted report from the exception and local probes."""
-    # "raise ... from None" hides the context on purpose (it can hold donor
-    # values, e.g. pydantic errors), so only follow context when it's shown.
-    cause = _visible_cause(exc)
+def _report_context() -> dict[str, Any]:
     os_id, os_version = _os_release()
     arch = platform.machine()
     return {
         "schema": SCHEMA_VERSION,
-        "vivado": _probe(lambda: _vivado_report(exc)),
+        "install_id": _install_id(),
         "version": _version(),
         "python": f"{sys.version_info.major}.{sys.version_info.minor}",
         "os_id": os_id,
@@ -882,14 +966,44 @@ def build_report(exc: BaseException) -> dict[str, Any]:
         "env": _environment(),
         "paths": _paths(),
         "options": {**_options, "datastore": _probe(_datastore_state, "unknown")},
-        "error": {
-            "kind": _kind(exc),
-            "cause_kind": _kind(cause) if cause is not None else None,
-            "message": scrub_message(_message(exc)),
-            "cause_message": (
-                scrub_message(_message(cause)) if cause is not None else None
-            ),
-            "frames": _frames(exc),
+    }
+
+
+def build_report(exc: BaseException) -> dict[str, Any]:
+    """Assemble the allowlisted report from the exception and local probes."""
+    # "raise ... from None" hides context that may contain donor values.
+    cause = _visible_cause(exc)
+    report = _report_context()
+    report.update(
+        kind="error", outcome=None, vivado=_probe(lambda: _vivado_report(exc))
+    )
+    report["error"] = {
+        "kind": _kind(exc),
+        "cause_kind": _kind(cause) if cause is not None else None,
+        "message": scrub_message(_message(exc)),
+        "cause_message": (
+            scrub_message(_message(cause)) if cause is not None else None
+        ),
+        "frames": _frames(exc),
+    }
+    return report
+
+
+def _build_success_report(
+    final_stage: str, duration_seconds: float, diagnostics: VivadoDiagnostics | None
+) -> dict[str, Any]:
+    if final_stage not in {"collect", "template", "vivado"}:
+        raise ValueError("Invalid final build stage")
+    return {
+        **_report_context(),
+        "command": "build",
+        "stage": final_stage,
+        "kind": "success",
+        "error": None,
+        "vivado": _probe(lambda: _vivado_report(None, diagnostics)),
+        "outcome": {
+            "final_stage": final_stage,
+            "duration_bucket": _duration_bucket(duration_seconds),
         },
     }
 
@@ -926,7 +1040,9 @@ def _send(report: dict[str, Any]) -> Optional[str]:
     return report_id if isinstance(report_id, str) and len(report_id) <= 64 else None
 
 
-def _send_with_deadline(exc: BaseException) -> tuple[Optional[str], str]:
+def _send_with_deadline(
+    build: Callable[[], dict[str, Any]],
+) -> tuple[Optional[str], str]:
     """Build and send the report on a daemon thread; stop after _DEADLINE_SECONDS.
 
     Building is inside the deadline too: its probes touch disks and run
@@ -939,11 +1055,11 @@ def _send_with_deadline(exc: BaseException) -> tuple[Optional[str], str]:
 
     def run() -> None:
         try:
-            outcome["id"] = _send(build_report(exc))
+            outcome["id"] = _send(build())
         except Exception as error:  # noqa: BLE001 - reported as a kind only
             outcome["failure"] = type(error).__name__
 
-    worker = threading.Thread(target=run, name="pcileech-error-report", daemon=True)
+    worker = threading.Thread(target=run, name="pcileech-report", daemon=True)
     worker.start()
     worker.join(_DEADLINE_SECONDS)
     if worker.is_alive():
@@ -970,12 +1086,7 @@ def report_exception(exc: BaseException) -> Optional[str]:
     if isinstance(exc, (KeyboardInterrupt, SystemExit)):
         return None
     try:
-        if not is_enabled():
-            return None
-        if _env_setting() == "preview":
-            print(json.dumps(build_report(exc), indent=2), file=sys.stderr)
-            return None
-        report_id, failure = _send_with_deadline(exc)
+        report_id, failure = _submit(lambda: build_report(exc))
         if report_id:
             _log_quietly(
                 log_info_safe,
@@ -984,7 +1095,7 @@ def report_exception(exc: BaseException) -> Optional[str]:
                     id=report_id,
                 ),
             )
-        else:
+        elif failure:
             _log_quietly(
                 log_warning_safe,
                 safe_format("Could not send error report ({kind})", kind=failure),
@@ -999,4 +1110,28 @@ def report_exception(exc: BaseException) -> Optional[str]:
                 "Could not send error report ({kind})", kind=type(error).__name__
             ),
         )
+        return None
+
+
+def _submit(build: Callable[[], dict[str, Any]]) -> tuple[Optional[str], str]:
+    if not is_enabled():
+        return None, ""
+    if _env_setting() == "preview":
+        print(json.dumps(build(), indent=2), file=sys.stderr)
+        return None, ""
+    return _send_with_deadline(build)
+
+
+def report_success(
+    final_stage: str,
+    duration_seconds: float,
+    diagnostics: VivadoDiagnostics | None = None,
+) -> Optional[str]:
+    """Report a completed build, without affecting the build result."""
+    try:
+        report_id, _ = _submit(
+            lambda: _build_success_report(final_stage, duration_seconds, diagnostics)
+        )
+        return report_id
+    except BaseException:
         return None
