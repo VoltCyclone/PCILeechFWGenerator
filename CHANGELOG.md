@@ -7,7 +7,17 @@ from conventional-commit messages by git-cliff.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.23.1] - 2026-12-07
+
+### Bug Fixes
+
+- Give up on a success report after 2 seconds ([#724](https://github.com/voltcyclone/PCILeechFWGenerator/pull/724)) (4c65464)
+
 ## [0.23.0] - 2026-12-06
+
+### Documentation
+
+- Release v0.23.0 *(changelog)* (3db5e8a)
 
 ### Features
 
