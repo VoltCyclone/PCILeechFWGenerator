@@ -899,6 +899,38 @@ def test_opt_out_never_creates_install_id(tmp_path, monkeypatch, control):
     assert not (tmp_path / "config").exists()
 
 
+def test_success_report_gives_up_sooner_than_error_reports(monkeypatch):
+    """Don't hold a finished build for long; a lost success report is fine."""
+    deadlines = []
+
+    def fake_send(build, deadline):
+        deadlines.append(deadline)
+        return None, "timeout"
+
+    monkeypatch.setattr(telemetry, "_send_with_deadline", fake_send)
+    assert telemetry.report_success("vivado", 60.0) is None
+    assert telemetry.report_exception(RuntimeError("boom")) is None
+    # Success passes its own cap; errors use the default (_DEADLINE_SECONDS).
+    assert deadlines == [telemetry._SUCCESS_DEADLINE_SECONDS, None]
+    assert telemetry._SUCCESS_DEADLINE_SECONDS <= 2.0
+
+
+def test_slow_success_send_is_abandoned_at_its_deadline(monkeypatch):
+    """A hung send returns at the success deadline instead of the error one."""
+    import threading
+    import time
+
+    release = threading.Event()
+    monkeypatch.setattr(telemetry, "_SUCCESS_DEADLINE_SECONDS", 0.2)
+    monkeypatch.setattr(telemetry, "_send", lambda report: release.wait(5) and None)
+    started = time.monotonic()
+    try:
+        assert telemetry.report_success("vivado", 60.0) is None
+        assert time.monotonic() - started < 1.0
+    finally:
+        release.set()
+
+
 @pytest.mark.parametrize("failure", [OSError, KeyboardInterrupt, SystemExit])
 def test_success_report_never_raises(monkeypatch, failure):
     """Keep success reporting failures out of the build result."""

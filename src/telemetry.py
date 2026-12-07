@@ -52,6 +52,8 @@ _TIMEOUT_SECONDS = 3.0
 # Hard cap on the whole send, DNS included: urlopen's timeout is per socket
 # operation and doesn't bound name resolution.
 _DEADLINE_SECONDS = 5.0
+# A success report is nice to have, not worth holding up a finished build.
+_SUCCESS_DEADLINE_SECONDS = 2.0
 _MAX_MESSAGE = 300
 # Scrub at most this much text; the rules are linear-ish per position but a
 # multi-megabyte exception string would still stall the except block.
@@ -1042,8 +1044,11 @@ def _send(report: dict[str, Any]) -> Optional[str]:
 
 def _send_with_deadline(
     build: Callable[[], dict[str, Any]],
+    deadline: Optional[float] = None,
 ) -> tuple[Optional[str], str]:
-    """Build and send the report on a daemon thread; stop after _DEADLINE_SECONDS.
+    """Build and send the report on a daemon thread; stop after *deadline* seconds.
+
+    *deadline* defaults to _DEADLINE_SECONDS, read at call time.
 
     Building is inside the deadline too: its probes touch disks and run
     podman/vivado, any of which can hang.
@@ -1061,7 +1066,7 @@ def _send_with_deadline(
 
     worker = threading.Thread(target=run, name="pcileech-report", daemon=True)
     worker.start()
-    worker.join(_DEADLINE_SECONDS)
+    worker.join(_DEADLINE_SECONDS if deadline is None else deadline)
     if worker.is_alive():
         return None, "timeout"
     if "failure" in outcome:
@@ -1113,13 +1118,15 @@ def report_exception(exc: BaseException) -> Optional[str]:
         return None
 
 
-def _submit(build: Callable[[], dict[str, Any]]) -> tuple[Optional[str], str]:
+def _submit(
+    build: Callable[[], dict[str, Any]], deadline: Optional[float] = None
+) -> tuple[Optional[str], str]:
     if not is_enabled():
         return None, ""
     if _env_setting() == "preview":
         print(json.dumps(build(), indent=2), file=sys.stderr)
         return None, ""
-    return _send_with_deadline(build)
+    return _send_with_deadline(build, deadline)
 
 
 def report_success(
@@ -1130,7 +1137,8 @@ def report_success(
     """Report a completed build, without affecting the build result."""
     try:
         report_id, _ = _submit(
-            lambda: _build_success_report(final_stage, duration_seconds, diagnostics)
+            lambda: _build_success_report(final_stage, duration_seconds, diagnostics),
+            _SUCCESS_DEADLINE_SECONDS,
         )
         return report_id
     except BaseException:
