@@ -104,9 +104,9 @@ def test_msix_advertisement_depends_on_generation_not_capture(
         assert set(line for line in lines if "MSIx_" in line) == {
             "CONFIG.MSIx_Enabled true",
             "CONFIG.MSIx_Table_Size 65",
-            "CONFIG.MSIx_Table_BIR BAR_2",
+            "CONFIG.MSIx_Table_BIR BAR_3:2",
             "CONFIG.MSIx_Table_Offset 8192",
-            "CONFIG.MSIx_PBA_BIR BAR_2",
+            "CONFIG.MSIx_PBA_BIR BAR_3:2",
             "CONFIG.MSIx_PBA_Offset 12288",
         }
         assert not caplog.records

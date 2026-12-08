@@ -44,6 +44,7 @@ ENV_KEYS = {
     "container_runtime",
     "container_runtime_version",
     "vivado",
+    "vivado_license",
     "vfio_dev",
     "vfio_pci_loaded",
     "iommu_enabled",

@@ -25,8 +25,8 @@ from pcileechfwgenerator.string_utils import (
     safe_format,
 )
 
-
 from ..log_config import get_logger
+from .vivado_utils import vivado_environment
 
 logger = get_logger(__name__)
 
@@ -234,6 +234,14 @@ class ColorFormatter:
         return self.colorize(text, "UNDERLINE")
 
 
+VIVADO_LAUNCH_LICENSE_FIX = (
+    "Vivado 2026.1 and newer need a license even for the free tier. Generate a "
+    "free BASIC license on AMD's licensing site and save it in ~/.Xilinx, or "
+    "use Vivado 2025.2, which needs none. Under sudo, the license in the "
+    "invoking user's ~/.Xilinx is used when XILINXD_LICENSE_FILE is unset."
+)
+
+
 class VivadoErrorParser:
     """Parser for Vivado log files and error messages."""
 
@@ -281,7 +289,9 @@ class VivadoErrorParser:
             r"ERROR: \[DRC 23-(\d+)\] (.*)",
         ],
         VivadoErrorType.LICENSING_ERROR: [
-            r"ERROR: \[Common 17-349\] (.*license.*)",
+            # 17-349 (part not licensed) and 17-3969 (2026.1+ refuses to
+            # launch without a tier license) both carry a license message.
+            r"ERROR: \[Common 17-(\d+)\] (.*licen[cs]e.*)",
             r"ERROR: \[Vivado 12-(\d+)\] (.*license.*)",
             r"WARNING: \[Common 17-(\d+)\] (.*license.*)",
         ],
@@ -591,6 +601,11 @@ class VivadoErrorParser:
         elif error_type == VivadoErrorType.IP_ERROR:
             return "PCIe IP core issue - verify Vivado version supports your target board's PCIe configuration"
 
+        elif error_type == VivadoErrorType.LICENSING_ERROR:
+            if "cannot be launched" in message_lower:
+                return VIVADO_LAUNCH_LICENSE_FIX
+            return "Check that your Vivado license covers the target FPGA part"
+
         return None
 
 
@@ -877,6 +892,10 @@ class VivadoErrorReporter:
                 "Ensure PCIe IP core version matches your board's capabilities",
             ],
             VivadoErrorType.LICENSING_ERROR: [
+                "Vivado 2026.1 and newer need a license even for the free tier: "
+                "generate a free BASIC license or use Vivado 2025.2",
+                "Under sudo, put the license in your own ~/.Xilinx folder or set "
+                "XILINXD_LICENSE_FILE; root's ~/.Xilinx is also searched",
                 "Check Vivado license for PCIe IP core generation",
                 "Verify license supports your target FPGA family (7-series, UltraScale+)",
                 "Contact system administrator for PCIe IP core license issues",
@@ -1082,6 +1101,7 @@ def run_vivado_with_error_reporting(
             text=True,
             errors="replace",
             cwd=output_dir,
+            env=vivado_environment(),
             start_new_session=True,
         )
     except OSError as exc:
