@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import shutil
 import stat
 import sys
@@ -29,14 +30,14 @@ spec.loader.exec_module(ip_lock_resolver)
 
 repair_ip_artifacts = ip_lock_resolver.repair_ip_artifacts
 patch_xci_speed_grade = ip_lock_resolver.patch_xci_speed_grade
+_requires_unprivileged = pytest.mark.skipif(
+    os.geteuid() == 0, reason="automatic filesystem repair is disabled as root"
+)
 
 
-def _is_writable(path: Path) -> bool:
-    mode = path.stat().st_mode
-    return bool(mode & stat.S_IWUSR)
-
-
+@_requires_unprivileged
 def test_repair_ip_artifacts_cleans_locks_and_permissions(tmp_path):
+    """Repair owner permissions and remove stale locks in private IP trees."""
     output_root = tmp_path / "pcileech_board"
     ip_dir = output_root / "ip"
     nested_ip_dir = output_root / "nested" / "ip"
@@ -49,7 +50,7 @@ def test_repair_ip_artifacts_cleans_locks_and_permissions(tmp_path):
 
     nested_locked = nested_ip_dir / "bar.xci"
     nested_locked.write_text("data")
-    nested_locked.chmod(0o400)
+    nested_locked.chmod(0o666)
 
     lock_file = ip_dir / "foo.xci.lck"
     lock_file.write_text("locked")
@@ -57,17 +58,68 @@ def test_repair_ip_artifacts_cleans_locks_and_permissions(tmp_path):
     stats = repair_ip_artifacts(output_root)
 
     assert not lock_file.exists()
-    assert _is_writable(locked_xci)
-    assert _is_writable(nested_locked)
+    assert stat.S_IMODE(locked_xci.stat().st_mode) == 0o644
+    assert stat.S_IMODE(nested_locked.stat().st_mode) == 0o644
     assert stats["locks_removed"] == 1
     assert stats["files_repaired"] >= 2
     assert stats["ip_dirs"] == 2
 
 
 def test_repair_ip_artifacts_handles_missing_dirs(tmp_path):
+    """Return an empty result for a missing output tree."""
     missing_root = tmp_path / "missing"
     stats = repair_ip_artifacts(missing_root)
     assert stats == {"ip_dirs": 0, "locks_removed": 0, "files_repaired": 0}
+
+
+@_requires_unprivileged
+def test_repair_ip_artifacts_leaves_linked_files_and_directories_alone(tmp_path):
+    """Leave files with aliases and directory symlinks untouched."""
+    output_root = tmp_path / "output"
+    ip_dir = output_root / "ip"
+    ip_dir.mkdir(parents=True)
+    separate_ip = tmp_path / "separate" / "ip"
+    separate_ip.mkdir(parents=True)
+    reference = separate_ip / "reference.xci"
+    reference.write_text("test")
+    reference.chmod(0o444)
+    lock = separate_ip / "reference.lck"
+    lock.touch()
+
+    (ip_dir / "reference-link.xci").symlink_to(reference)
+    (ip_dir / "reference-copy.xcix").hardlink_to(reference)
+    (ip_dir / "linked-directory").symlink_to(separate_ip, target_is_directory=True)
+    (output_root / "alias").symlink_to(separate_ip.parent, target_is_directory=True)
+
+    stats = repair_ip_artifacts(output_root)
+
+    assert stat.S_IMODE(reference.stat().st_mode) == 0o444
+    assert lock.is_file()
+    assert stats == {"ip_dirs": 1, "locks_removed": 0, "files_repaired": 0}
+
+
+@_requires_unprivileged
+@pytest.mark.parametrize("ancestor_mode", [0o775, 0o1777])
+def test_repair_ip_artifacts_checks_shared_ancestor(tmp_path, caplog, ancestor_mode):
+    """Allow a trusted sticky parent with a protected output directory."""
+    shared = tmp_path / "shared"
+    output_root = shared / "output"
+    ip_dir = output_root / "ip"
+    ip_dir.mkdir(parents=True)
+    lock = ip_dir / "reference.lck"
+    lock.touch()
+    shared.chmod(ancestor_mode)
+
+    stats = repair_ip_artifacts(output_root)
+
+    sticky = bool(ancestor_mode & stat.S_ISVTX)
+    assert lock.is_file() is not sticky
+    assert stats == {
+        "ip_dirs": int(sticky),
+        "locks_removed": int(sticky),
+        "files_repaired": 0,
+    }
+    assert ("untrusted output ancestor" in caplog.text) is not sticky
 
 
 # --- patch_xci_speed_grade tests ---

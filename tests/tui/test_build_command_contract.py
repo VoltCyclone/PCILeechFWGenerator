@@ -22,14 +22,15 @@ async def test_default_command_is_accepted_by_its_actual_parser():
         SimpleNamespace(bdf="0000:03:00.0"), config
     )
     command = orchestrator._run_shell.call_args.args[0]
-    if command[1:3] == ["-m", "pcileechfwgenerator.pcileech_main"]:
-        args = pcileech.create_parser().parse_args(command[3:])
-        assert args.command == "build"
-    else:
-        # The previous TUI invokes the stage-two script directly. Its actual
-        # parser rejects all four trailing flags in the default command.
-        parse_stage_two(command[2:])
-    assert command[0] == sys.executable
+    assert command[:5] == [
+        sys.executable,
+        "-I",
+        "-u",
+        "-m",
+        "pcileechfwgenerator.pcileech_main",
+    ]
+    args = pcileech.create_parser().parse_args(command[5:])
+    assert args.command == "build"
 
 
 @pytest.mark.asyncio
@@ -62,8 +63,7 @@ def test_real_parser_receives_mode_paths_and_logging(tmp_path, local):
     )
     before = config.to_dict()
     argv = build_command("0000:03:00.0", config)
-    parsed = pcileech.create_parser().parse_args(argv[3:])
-    assert argv[:3] == [sys.executable, "-m", "pcileechfwgenerator.pcileech_main"]
+    parsed = pcileech.create_parser().parse_args(argv[5:])
     assert parsed.container_mode == ("local" if local else "container")
     assert parsed.output == config.output_directory
     assert parsed.datastore == config.datastore_directory
@@ -84,7 +84,7 @@ def test_profile_and_quiet_reach_real_parser():
         enable_logging=False,
     )
     parsed = pcileech.create_parser().parse_args(
-        build_command("0000:03:00.0", config)[3:]
+        build_command("0000:03:00.0", config)[5:]
     )
     assert parsed.profile == 45.5
     assert parsed.quiet is True
@@ -336,7 +336,7 @@ def test_mmio_learning_opt_out_reaches_real_parser(learning):
 
     config = BuildConfiguration(board_type="pcileech_75t484_x1", mmio_learning=learning)
     parsed = pcileech.create_parser().parse_args(
-        build_command("0000:03:00.0", config)[3:]
+        build_command("0000:03:00.0", config)[5:]
     )
     assert parsed.no_mmio_learning is (not learning)
 
@@ -370,7 +370,7 @@ def test_mmio_exercise_opt_out_reaches_real_parser(enabled):
 
     config = BuildConfiguration(board_type="pcileech_75t484_x1", mmio_exercise=enabled)
     parsed = pcileech.create_parser().parse_args(
-        build_command("0000:03:00.0", config)[3:]
+        build_command("0000:03:00.0", config)[5:]
     )
     assert parsed.no_mmio_exercise is (not enabled)
 
@@ -399,7 +399,7 @@ def test_build_opt_ins_reach_real_parser(field, enabled):
 
     config = BuildConfiguration(board_type="pcileech_100t484_x1", **{field: enabled})
     parsed = pcileech.create_parser().parse_args(
-        build_command("0000:03:00.0", config)[3:]
+        build_command("0000:03:00.0", config)[5:]
     )
     assert getattr(parsed, field) is enabled
 

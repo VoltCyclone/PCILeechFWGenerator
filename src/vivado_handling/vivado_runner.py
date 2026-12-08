@@ -172,7 +172,7 @@ class VivadoRunner:
             VivadoIntegrationError: If Vivado integration fails
         """
         self.diagnostics = None
-        # Ensure IP artifacts are writable/unlocked before Vivado touches them
+        # Repair stale IP artifacts when running without elevated privileges.
         self._prepare_ip_artifacts()
 
         # Check if we're running in a container

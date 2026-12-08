@@ -32,8 +32,8 @@ def wheel_install(monkeypatch, tmp_path):
     monkeypatch.delenv("PCILEECH_SOURCE_DIR", raising=False)
     monkeypatch.setattr(
         container_context,
-        "find_spec",
-        lambda _: SimpleNamespace(origin=str(tmp_path / "site-packages/pcileech.py")),
+        "__file__",
+        tmp_path / "site-packages/pcileechfwgenerator/utils/container_context.py",
     )
 
 
@@ -44,8 +44,8 @@ def test_context_resolution_order(monkeypatch, tmp_path, wheel_install):
     monkeypatch.chdir(cwd)
     monkeypatch.setattr(
         container_context,
-        "find_spec",
-        lambda _: SimpleNamespace(origin=str(entry_point / "pcileech.py")),
+        "__file__",
+        entry_point / "src/utils/container_context.py",
     )
 
     monkeypatch.setenv("PCILEECH_SOURCE_DIR", "../override")

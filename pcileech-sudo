@@ -54,4 +54,4 @@ fi
 # Execute pcileech.py with sudo, preserving the Python environment
 # Using 'sudo -E' to preserve environment variables
 cd "$SCRIPT_DIR"
-exec sudo -E "$PYTHON_CMD" "$SCRIPT_DIR/pcileech.py" "$@"
+exec sudo -E "$PYTHON_CMD" -I "$SCRIPT_DIR/pcileech.py" "$@"

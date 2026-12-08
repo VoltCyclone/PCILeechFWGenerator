@@ -45,10 +45,10 @@ pip install "pcileechfwgenerator[tui]"
 pcileech version
 ```
 
-VFIO needs root. Add an alias that runs the venv's Python under sudo (`-E` keeps settings such as `PCILEECH_TELEMETRY`), and load the VFIO modules:
+VFIO needs root. Add an alias that runs the venv's Python in isolated mode under sudo, and load the VFIO modules. Python's `-I` keeps the current directory and `PYTHONPATH` out of the import search. Sudo's `-E` preserves settings such as `PCILEECH_TELEMETRY`.
 
 ```bash
-echo "alias pcileech-sudo='sudo -E ~/.pcileech-venv/bin/python3 -m pcileechfwgenerator.pcileech_main'" >> ~/.bashrc
+echo "alias pcileech-sudo='sudo -E ~/.pcileech-venv/bin/python3 -I -m pcileechfwgenerator.pcileech_main'" >> ~/.bashrc
 source ~/.bashrc
 sudo modprobe vfio vfio-pci
 ```
@@ -142,7 +142,7 @@ git clone --recurse-submodules https://github.com/voltcyclone/PCILeechFWGenerato
 cd PCILeechFWGenerator
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
-sudo -E .venv/bin/python3 pcileech.py tui
+sudo -E .venv/bin/python3 -I -m pcileechfwgenerator.pcileech_main tui
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for tests, code style and pull requests.

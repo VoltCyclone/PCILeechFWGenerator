@@ -826,12 +826,17 @@ class TestVivadoRunner:
         with pytest.raises(VivadoIntegrationError):
             r.run()
 
-    def test_run_success_path(self, tmp_path, monkeypatch):
+    def test_run_success_path(self, tmp_path, monkeypatch, caplog):
+        """Run Stage 3 with the privileged preflight disabled."""
         out_dir = tmp_path / "out"
         out_dir.mkdir()
         r = self._make(tmp_path, output_dir=out_dir)
-        monkeypatch.setattr(r, "_prepare_ip_artifacts", lambda: None)
+        monkeypatch.setattr(runner_mod.os, "geteuid", lambda: 0)
         monkeypatch.setattr(r, "_is_running_in_container", lambda: False)
+        ip_dir = out_dir / "ip"
+        ip_dir.mkdir()
+        stale_lock = ip_dir / "test.lck"
+        stale_lock.touch()
 
         build_tcl = out_dir / "build.tcl"
         build_tcl.write_text("# tcl")
@@ -874,6 +879,8 @@ class TestVivadoRunner:
         )
         monkeypatch.setattr("pcileechfwgenerator.telemetry.is_enabled", lambda: True)
         assert r.run() is None
+        assert stale_lock.is_file()
+        assert "Skipping automatic IP repair as root" in caplog.text
         assert r.diagnostics.exit_code == 0
         assert r.diagnostics.gate is None
         assert r.diagnostics.last_step == "write_bitstream"

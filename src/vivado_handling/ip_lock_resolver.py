@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import os
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
-from stat import S_IWGRP, S_IWOTH, S_IWUSR
+from stat import S_IMODE, S_ISREG, S_ISVTX, S_IWGRP, S_IWOTH, S_IWUSR
 from typing import Dict, List, Optional
 
 from pcileechfwgenerator.log_config import get_logger
@@ -18,6 +20,7 @@ from pcileechfwgenerator.string_utils import (
 
 LOCK_SUFFIXES = (".lck", ".lock")
 IP_FILE_SUFFIXES = (".xci", ".xcix")
+_SHARED_WRITE = S_IWGRP | S_IWOTH
 
 
 def _is_pcie_core_xci(name: str) -> bool:
@@ -97,77 +100,97 @@ def _discover_ip_dirs(root: Path) -> List[Path]:
     return ip_dirs
 
 
-def _remove_lock_files(ip_dir: Path, prefix: str, logger) -> int:
-    removed = 0
-    for suffix in LOCK_SUFFIXES:
-        for lock_file in ip_dir.rglob(f"*{suffix}"):
-            try:
-                lock_file.unlink()
-                removed += 1
+def _open_repair_root(root: Path, uid: int) -> int:
+    """Open an owner-controlled tree through trusted, symlink-free ancestors."""
+    if len(root.parts) < 2 or ".." in root.parts:
+        raise PermissionError("IP repair requires a dedicated output directory")
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(root.anchor, flags)
+    current = Path(root.anchor)
+    try:
+        for part in root.parts[1:]:
+            entry_fd = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = entry_fd
+            current /= part
+            entry = os.fstat(fd)
+            if current == root:
+                if entry.st_uid != uid or entry.st_mode & _SHARED_WRITE:
+                    raise PermissionError(f"untrusted output directory {current}")
+            elif entry.st_uid not in (0, uid) or (
+                entry.st_mode & _SHARED_WRITE and not entry.st_mode & S_ISVTX
+            ):
+                # Under a trusted sticky directory such as /tmp, the next
+                # component must also be owned by root or the current user.
+                raise PermissionError(f"untrusted output ancestor {current}")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _is_owned_regular(entry: os.stat_result, uid: int) -> bool:
+    return S_ISREG(entry.st_mode) and entry.st_uid == uid and entry.st_nlink == 1
+
+
+def _repair_ip_directory(
+    fd: int, names: List[str], directory: Path, uid: int, prefix: str, logger
+) -> tuple[int, int]:
+    locks_removed = files_repaired = 0
+    for name in names:
+        if not name.endswith(LOCK_SUFFIXES + IP_FILE_SUFFIXES):
+            continue
+        path = directory / name
+        try:
+            entry = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if not _is_owned_regular(entry, uid):
+                continue
+            if name.endswith(LOCK_SUFFIXES):
+                os.unlink(name, dir_fd=fd)
+                locks_removed += 1
                 log_info_safe(
                     logger,
-                    safe_format(
-                        "Removed stale lock file: {path}",
-                        path=str(lock_file),
-                    ),
+                    safe_format("Removed stale lock file: {path}", path=str(path)),
                     prefix=prefix,
                 )
-            except FileNotFoundError:
                 continue
-            except Exception as exc:  # pragma: no cover - unexpected fs error
-                log_warning_safe(
-                    logger,
-                    safe_format(
-                        "Unable to remove lock file {path}: {err}",
-                        path=str(lock_file),
-                        err=str(exc),
-                    ),
-                    prefix=prefix,
-                )
-    return removed
 
-
-def _ensure_writable(ip_dir: Path, prefix: str, logger) -> int:
-    repaired = 0
-    for suffix in IP_FILE_SUFFIXES:
-        for ip_file in ip_dir.rglob(f"*{suffix}"):
+            current_mode = S_IMODE(entry.st_mode)
+            desired_mode = (current_mode | S_IWUSR) & ~_SHARED_WRITE
+            if current_mode == desired_mode:
+                continue
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            artifact_fd = os.open(name, flags, dir_fd=fd)
             try:
-                current_mode = ip_file.stat().st_mode
-                desired_mode = current_mode | S_IWUSR | S_IWGRP | S_IWOTH
-                if current_mode != desired_mode:
-                    ip_file.chmod(desired_mode)
-                    repaired += 1
-                    log_debug_safe(
-                        logger,
-                        safe_format(
-                            "Ensured write access for IP file: {path}",
-                            path=str(ip_file),
-                        ),
-                        prefix=prefix,
-                    )
-            except FileNotFoundError:
-                continue
-            except PermissionError as exc:
-                log_warning_safe(
+                opened = os.fstat(artifact_fd)
+                if not _is_owned_regular(opened, uid) or not os.path.samestat(
+                    entry, opened
+                ):
+                    continue
+                mode = S_IMODE(opened.st_mode)
+                os.fchmod(artifact_fd, (mode | S_IWUSR) & ~_SHARED_WRITE)
+                files_repaired += 1
+                log_debug_safe(
                     logger,
-                    safe_format(
-                        "Permission error updating {path}: {err}",
-                        path=str(ip_file),
-                        err=str(exc),
-                    ),
+                    safe_format("Restored owner-write access: {path}", path=str(path)),
                     prefix=prefix,
                 )
-            except Exception as exc:  # pragma: no cover - unexpected fs error
-                log_warning_safe(
-                    logger,
-                    safe_format(
-                        "Failed to adjust permissions for {path}: {err}",
-                        path=str(ip_file),
-                        err=str(exc),
-                    ),
-                    prefix=prefix,
-                )
-    return repaired
+            finally:
+                os.close(artifact_fd)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            log_warning_safe(
+                logger,
+                safe_format(
+                    "Unable to repair IP artifact {path}: {err}",
+                    path=str(path),
+                    err=str(exc),
+                ),
+                prefix=prefix,
+            )
+    return locks_removed, files_repaired
 
 
 def patch_xci_speed_grade(
@@ -438,10 +461,25 @@ def repair_ip_artifacts(
     logger=None,
     prefix: str = "VIVADO",
 ) -> Dict[str, int]:
-    """Remove stale lock files and ensure Vivado IP files are writable."""
+    """Remove stale locks and restore owner-write access in trusted IP trees."""
     logger = logger or get_logger(__name__)
-    root = Path(output_root)
-    if not root.exists():
+    stats = {"ip_dirs": 0, "locks_removed": 0, "files_repaired": 0}
+    uid = os.geteuid()
+    if uid == 0:
+        # The CLI resolves output paths before passing them here. Elevated
+        # preflight cannot verify how that location was selected.
+        log_warning_safe(
+            logger,
+            "Skipping automatic IP repair as root. If stale artifacts prevent "
+            "the build, use a fresh output directory.",
+            prefix=prefix,
+        )
+        return stats
+
+    root = Path(output_root).absolute()
+    try:
+        root_fd = _open_repair_root(root, uid)
+    except FileNotFoundError:
         log_debug_safe(
             logger,
             safe_format(
@@ -450,35 +488,55 @@ def repair_ip_artifacts(
             ),
             prefix=prefix,
         )
-        return {"ip_dirs": 0, "locks_removed": 0, "files_repaired": 0}
-
-    ip_dirs = _discover_ip_dirs(root)
-    if not ip_dirs:
-        log_debug_safe(
+        return stats
+    except OSError as exc:
+        log_warning_safe(
             logger,
-            safe_format("No IP directories discovered under {path}", path=str(root)),
+            safe_format(
+                "Skipping IP repair for output tree {path}: {err}",
+                path=str(root),
+                err=str(exc),
+            ),
             prefix=prefix,
         )
-        return {"ip_dirs": 0, "locks_removed": 0, "files_repaired": 0}
+        return stats
 
-    total_locks = 0
-    total_repaired = 0
-    for ip_dir in ip_dirs:
-        total_locks += _remove_lock_files(ip_dir, prefix, logger)
-        total_repaired += _ensure_writable(ip_dir, prefix, logger)
+    try:
+        walk = os.fwalk(".", dir_fd=root_fd, follow_symlinks=False)
+        with closing(walk):
+            for relative, directories, files, fd in walk:
+                directory = Path(relative)
+                entry = os.fstat(fd)
+                if entry.st_uid != uid or entry.st_mode & _SHARED_WRITE:
+                    directories.clear()
+                    log_warning_safe(
+                        logger,
+                        safe_format(
+                            "Skipping IP repair in untrusted directory {path}",
+                            path=str(root / directory),
+                        ),
+                        prefix=prefix,
+                    )
+                    continue
+                if directory.name == "ip":
+                    stats["ip_dirs"] += 1
+                if "ip" in directory.parts:
+                    locks, repaired = _repair_ip_directory(
+                        fd, files, root / directory, uid, prefix, logger
+                    )
+                    stats["locks_removed"] += locks
+                    stats["files_repaired"] += repaired
+    finally:
+        os.close(root_fd)
 
     log_info_safe(
         logger,
         safe_format(
             "IP artifact repair complete → dirs={dirs} locks={locks} files={files}",
-            dirs=len(ip_dirs),
-            locks=total_locks,
-            files=total_repaired,
+            dirs=stats["ip_dirs"],
+            locks=stats["locks_removed"],
+            files=stats["files_repaired"],
         ),
         prefix=prefix,
     )
-    return {
-        "ip_dirs": len(ip_dirs),
-        "locks_removed": total_locks,
-        "files_repaired": total_repaired,
-    }
+    return stats
