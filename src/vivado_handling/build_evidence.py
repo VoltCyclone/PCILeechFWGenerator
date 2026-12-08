@@ -12,6 +12,7 @@ from ..device_clone.requester_tracking import (
     QUALIFIED_STARTUP_SOURCE_SHA256,
     RequesterStartupQualification,
 )
+from ..exceptions import BuildPublishError
 
 _STARTUP_QUALIFICATION = RequesterStartupQualification(
     qualification_id="captaindma100t-gen1-abcd-drp64-v1",
@@ -323,17 +324,47 @@ def verify_build_manifest(script: Path) -> BuildInputManifest:
     return manifest
 
 
+_MAX_REASON = 500
+
+
+def _publish_failure_reason(stderr: str, returncode: int) -> str:
+    """Return the SystemExit text, or the last line of an unexpected traceback."""
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    if not lines:
+        return f"verification script exited with status {returncode} and no message"
+    return lines[-1][:_MAX_REASON]
+
+
+def unpublished_bitstreams(root: Path) -> tuple[Path, ...]:
+    """List images Vivado left in ``output/``; unqualified without a record."""
+    published = root / "output"
+    if not published.is_dir():
+        return ()
+    return tuple(sorted(p for p in published.glob("*.bit") if p.is_file()))
+
+
 def record_build_success(script: Path) -> None:
-    """Publish the same portable success record used by the host handoff."""
+    """Publish the same portable success record used by the host handoff.
+
+    Raises:
+        BuildPublishError: the verification script refused to publish. The
+            error carries the script's own reason and any bitstream it left.
+    """
     import subprocess
     import sys
 
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            PORTABLE_PUBLISH_RESULT,
-            str(script.parent / "build_inputs.json"),
-        ],
-        check=True,
+    manifest = script.parent / "build_inputs.json"
+    completed = subprocess.run(
+        [sys.executable, "-c", PORTABLE_PUBLISH_RESULT, str(manifest)],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        check=False,
+    )
+    if completed.returncode == 0:
+        return
+    raise BuildPublishError(
+        _publish_failure_reason(completed.stderr or "", completed.returncode),
+        returncode=completed.returncode,
+        bitstreams=unpublished_bitstreams(script.parent),
     )

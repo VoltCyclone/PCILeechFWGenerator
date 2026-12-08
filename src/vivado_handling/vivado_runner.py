@@ -13,11 +13,13 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from pcileechfwgenerator.string_utils import (
+    log_error_safe,
     log_info_safe,
     log_warning_safe,
     safe_format,
 )
 
+from ..exceptions import BuildPublishError
 from ..log_config import get_logger
 from .build_evidence import (
     PORTABLE_BEGIN_RUN,
@@ -260,7 +262,11 @@ class VivadoRunner:
             error.vivado_diagnostics = diagnostics
             raise error
 
-        record_build_success(Path(build_tcl))
+        try:
+            record_build_success(Path(build_tcl))
+        except BuildPublishError as error:
+            self._report_unpublished_build(error)
+            raise
         try:
             from ..telemetry import is_enabled
 
@@ -280,6 +286,32 @@ class VivadoRunner:
             "Vivado implementation finished successfully ✓",
             prefix=self.prefix,
         )
+
+    def _report_unpublished_build(self, error: BuildPublishError) -> None:
+        """Say what Vivado left behind and why it is not a qualified result."""
+        log_error_safe(
+            self.logger,
+            "Vivado finished, but post-build verification failed: {reason}",
+            prefix=self.prefix,
+            reason=error.reason,
+        )
+        if not error.bitstreams:
+            log_error_safe(
+                self.logger,
+                "No bitstream was found in the build's output directory",
+                prefix=self.prefix,
+            )
+            return
+        for image in error.bitstreams:
+            log_warning_safe(
+                self.logger,
+                "Unqualified bitstream left at {path}. No build_result.json "
+                "was written for it, so it is not a verified build of the "
+                "recorded inputs. Do not flash it; fix the reason above and "
+                "rebuild.",
+                prefix=self.prefix,
+                path=str(image),
+            )
 
     def _prepare_ip_artifacts(self) -> None:
         """Repair stale lock files or permissions inside the output tree."""
