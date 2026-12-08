@@ -7,7 +7,18 @@ from conventional-commit messages by git-cliff.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.24.1] - 2026-12-08
+
+### Bug Fixes
+
+- Report why post-build verification refused to publish ([#734](https://github.com/voltcyclone/PCILeechFWGenerator/pull/734)) (37d766c)
+- Keep the hard AER off so the extended capability chain doesn't loop ([#733](https://github.com/voltcyclone/PCILeechFWGenerator/pull/733)) (fdc0c2a)
+
 ## [0.24.0] - 2026-12-08
+
+### Documentation
+
+- Release v0.24.0 *(changelog)* (9756649)
 
 ### Features
 
