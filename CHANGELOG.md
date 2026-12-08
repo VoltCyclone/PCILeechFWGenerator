@@ -7,11 +7,21 @@ from conventional-commit messages by git-cliff.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.24.0] - 2026-12-08
+
+### Features
+
+- Emulate RW1C status bits in the shadow config space ([#732](https://github.com/voltcyclone/PCILeechFWGenerator/pull/732)) (ff01041)
+
 ## [0.23.2] - 2026-12-08
 
 ### Bug Fixes
 
 - Vivado 2026 MSI-X BIR on 64-bit BARs and license lookup under sudo ([#731](https://github.com/voltcyclone/PCILeechFWGenerator/pull/731)) (a56789d)
+
+### Documentation
+
+- Release v0.23.2 *(changelog)* (f069524)
 
 ### Other
 
