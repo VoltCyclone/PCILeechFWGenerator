@@ -324,7 +324,9 @@ class TestBuildWiringIpOverride:
         assert "CONFIG.LINK_CAP_MAX_LINK_SPEED 4" in override_text  # A7
         assert "CONFIG.LINK_CAP_MAX_LINK_WIDTH 8" in override_text
         assert "CONFIG.Max_Payload_Size 512_bytes" in override_text  # A8
-        assert "CONFIG.AER_Enabled true" in override_text  # C1
+        # C1: a donor with AER still gets the hard AER off (self-loop at 0x10C).
+        assert "CONFIG.AER_Enabled false" in override_text
+        assert "CONFIG.AER_Enabled true" not in override_text
         assert "CONFIG.DSN_HEX1 01001B21" in override_text  # C2
         assert "CONFIG.DSN_HEX2 DEADBEEF" in override_text
         assert "CONFIG.ARI_Forwarding_Supported true" in override_text  # C3

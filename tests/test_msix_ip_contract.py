@@ -60,7 +60,6 @@ def _msix_extra(*, is_64bit: bool = True) -> DonorPCIeIPConfig:
         msix_table_offset=0x3000,
         msix_pba_bir=0,
         msix_pba_offset=0x2000,
-        aer_enabled=True,
         dsn_value=0,
         bar_aperture_size=0x4000,
         bar_is_memory=True,
@@ -204,7 +203,12 @@ class TestMandatoryOverrideContract:
 
     @pytest.mark.parametrize(
         "key",
-        ["CONFIG.Device_ID", "CONFIG.Bar0_Size", "CONFIG.MSIx_Table_Size"],
+        [
+            "CONFIG.Device_ID",
+            "CONFIG.Bar0_Size",
+            "CONFIG.MSIx_Table_Size",
+            "CONFIG.AER_Enabled",
+        ],
     )
     def test_mandatory_setter_failure_raises(self, key):
         tcl = generate_pcie_ip_override_tcl(_capture_donor(), extra=_msix_extra())
@@ -216,7 +220,7 @@ class TestMandatoryOverrideContract:
 
     def test_optional_setter_failure_only_warns(self):
         tcl = generate_pcie_ip_override_tcl(_capture_donor(), extra=_msix_extra())
-        err, state = _run(tcl, fail_keys=("CONFIG.DSN_HEX1", "CONFIG.AER_Enabled"))
+        err, state = _run(tcl, fail_keys=("CONFIG.DSN_HEX1",))
         assert err is None
         assert state["generated"]
 
@@ -229,6 +233,7 @@ class TestMandatoryOverrideContract:
             "CONFIG.Class_Code_Base",
             "CONFIG.Class_Code_Sub",
             "CONFIG.Class_Code_Interface",
+            "CONFIG.AER_Enabled",
         ],
     )
     def test_accepted_but_ignored_mandatory_value_raises(self, key):
