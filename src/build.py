@@ -1925,7 +1925,14 @@ class FirmwareBuilder:
 
     def _write_modules(self, result: Dict[str, Any]) -> None:
         """Write SystemVerilog modules to disk."""
+        from pcileechfwgenerator.device_clone.writemask_generator import RW1C_MASK_SV
+
         modules = result.get("systemverilog_modules", {})
+        # The overlay's RW1C mask is authoritative, like the writemask COE;
+        # the firmware component fills in only when the overlay has none.
+        rw1c_sv = (result.get("firmware_components") or {}).get("rw1c_mask_sv")
+        if RW1C_MASK_SV not in modules and isinstance(rw1c_sv, str) and rw1c_sv:
+            modules = {**modules, RW1C_MASK_SV: rw1c_sv}
         # Remove stale device BAR files: the build TCL globs src/*.sv, so a
         # leftover file from an earlier run would be compiled in.
         generated_bar_names = ["pcileech_bar_impl_device.sv"] + [
@@ -2164,6 +2171,7 @@ class FirmwareBuilder:
                 self.config.board,
                 generated=getattr(self, "_generated_sources", ()),
             )
+            self._reconcile_rw1c_mask()
 
         except Exception as e:
             log_error_safe(
@@ -2179,6 +2187,57 @@ class FirmwareBuilder:
         # Patch staged sources with donor IDs. Kept outside the copy try/except
         # so a FifoPatchError doesn't get logged as "Failed to stage board sources".
         self._patch_fifo_with_donor_ids(result)
+
+    def _reconcile_rw1c_mask(self) -> None:
+        """Drop the generated RW1C mask when the board RTL doesn't use it."""
+        from pcileechfwgenerator.device_clone.writemask_generator import RW1C_MASK_SV
+        from pcileechfwgenerator.vivado_handling.pcileech_build_integration import (
+            reconcile_rw1c_mask_source,
+        )
+
+        generated = set(getattr(self, "_generated_sources", ()))
+        board_files = getattr(self, "_staged_board_files", None) or {}
+        staged = set(generated)
+        for key in ("systemverilog", "verilog", "packages"):
+            staged.update(Path(p).name for p in board_files.get(key, ()))
+        src_dir = self.config.output_dir / "src"
+        if not reconcile_rw1c_mask_source(src_dir, staged):
+            generated.discard(RW1C_MASK_SV)
+            self._generated_sources = generated
+            self._drop_rw1c_writemask_grants(src_dir)
+
+    def _drop_rw1c_writemask_grants(self, src_dir: Path) -> None:
+        """Re-render the writemask without RW1C grants for this board.
+
+        Without the RW1C module the RTL writes those bits as plain RW, so a
+        host write-1-to-clear would latch them. Fall back to the read-only
+        status policy instead.
+        """
+        from pcileechfwgenerator.device_clone.writemask_generator import (
+            WritemaskGenerator,
+        )
+        from pcileechfwgenerator.vivado_handling.pcileech_build_integration import (
+            CFGSPACE_COE,
+            WRITEMASK_COE,
+        )
+
+        memories = getattr(self, "_generated_memories", None) or {}
+        if WRITEMASK_COE not in memories:
+            return
+        cfgspace = memories.get(CFGSPACE_COE)
+        if cfgspace is None and (src_dir / CFGSPACE_COE).is_file():
+            cfgspace = (src_dir / CFGSPACE_COE).read_text(encoding="utf-8")
+        if cfgspace is None:
+            raise PCILeechBuildError(
+                "Cannot drop RW1C writemask grants: no generated cfgspace COE"
+            )
+        gen = WritemaskGenerator()
+        writemask = gen.render_writemask_coe(
+            gen.parse_cfg_space(cfgspace), include_rw1c=False
+        )
+        memories[WRITEMASK_COE] = writemask
+        self._generated_memories = memories
+        (src_dir / WRITEMASK_COE).write_text(writemask, encoding="utf-8")
 
     def _patch_fifo_with_donor_ids(self, result: Dict[str, Any]) -> None:
         """Rewrite donor PCIe IDs into the staged ``pcileech_fifo.sv``.

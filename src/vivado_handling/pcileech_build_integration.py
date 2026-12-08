@@ -18,6 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
+from ..device_clone.writemask_generator import RW1C_MASK_MODULE, RW1C_MASK_SV
 from ..file_management.board_discovery import BoardDiscovery, get_board_config
 from ..file_management.repo_manager import RepoManager
 from ..log_config import get_logger
@@ -141,6 +142,57 @@ def _plain_name(name: Any, field: str) -> str:
             )
         )
     return name
+
+
+_HDL_COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
+_RW1C_MODULE_DEF = re.compile(
+    r"^[ \t]*module[ \t]+" + RW1C_MASK_MODULE + r"\b", re.MULTILINE
+)
+_RW1C_MODULE_REF = re.compile(r"\b" + RW1C_MASK_MODULE + r"\b")
+
+
+def reconcile_rw1c_mask_source(src_dir: Path, staged: Iterable[str]) -> bool:
+    """Keep the generated RW1C mask only when the staged RTL instantiates it.
+
+    The generated file replaces the board default of the same name, which
+    copy_pcileech_sources never stages beside it. Board sources that predate
+    RW1C emulation don't instantiate the module; there the file is removed,
+    because build_all.tcl lets update_compile_order pick the top module and
+    an orphan module would be a second top candidate. Returns True when the
+    file is kept. A second definition of the module is a build error.
+    """
+    names = set(staged)
+    if RW1C_MASK_SV not in names:
+        return False
+    used = False
+    for name in sorted(names - {RW1C_MASK_SV}):
+        path = src_dir / name
+        if not name.endswith(HDL_SUFFIXES) or not path.is_file():
+            continue
+        text = _HDL_COMMENT.sub("", path.read_text(encoding="utf-8", errors="replace"))
+        if _RW1C_MODULE_DEF.search(text):
+            raise BuildArtifactError(
+                safe_format(
+                    "{src} also defines {module}; the generated {gen} must be "
+                    "its only definition",
+                    src=name,
+                    module=RW1C_MASK_MODULE,
+                    gen=RW1C_MASK_SV,
+                )
+            )
+        used = used or bool(_RW1C_MODULE_REF.search(text))
+    if not used:
+        (src_dir / RW1C_MASK_SV).unlink(missing_ok=True)
+        log_warning_safe(
+            logger,
+            safe_format(
+                "Board RTL does not instantiate {module}; RW1C status bits "
+                "stay plain read/write until the board sources are updated",
+                module=RW1C_MASK_MODULE,
+            ),
+            prefix="BUILD",
+        )
+    return used
 
 
 def stage_generated_memories(

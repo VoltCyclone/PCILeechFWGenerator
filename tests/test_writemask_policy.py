@@ -213,7 +213,8 @@ def test_pcie_control_masks_and_devcap2_gating(generate, devcap2, expected):
 def test_pcie_clips_at_standard_space_boundary(generate):
     image = _image((0xF4, 0x10, 2, [0xFFFFFFFF] * 14))
     mask = generate(image)
-    assert mask[61:64] == [0, 0, 0x00007FFF]
+    # Device Status sits in the forwarded window: its RW1C bits are granted.
+    assert mask[61:64] == [0, 0, 0x000F7FFF]
     assert mask[64:] == [0] * 960
 
 
@@ -281,7 +282,8 @@ def test_i350_final_image_policy(generate, tmp_path):
         known_words.update(range(start, start + len(expected)))
     assert {"0x01", "0x10", "0x11"} <= caps.keys()
     assert all(mask[i] == 0 for i in range(16, 64) if i not in known_words)
-    assert mask[64:] == [0] * 960
+    # Extended space opens only for reachable AER RW1C status bits.
+    assert mask[64:] == generator.build_rw1c_mask(image)[64:]
 
 
 def test_pcie_v1_capability_is_nine_dwords_and_ignores_devcap2(generate):

@@ -1,0 +1,33 @@
+{#
+    Donor-derived RW1C (write-1-to-clear) mask for the shadow config space.
+    Replaces the board's all-zero default of the same name. Context:
+      rw1c_entries: list of (dword_index, 8-hex-digit word). Words are
+        serialized exactly like the writemask COE (shadow-BRAM byte order).
+    Built by WritemaskGenerator.render_rw1c_mask_sv.
+#}
+//
+// PCILeech FPGA.
+//
+// Generated RW1C mask for the shadow configuration space. pcileech_mem_wrap
+// clears a bit on a TLP write-1 when it is set here and in the writemask.
+// Address and bit order match drom_pcie_cfgspace_writemask.
+// {{ (rw1c_entries | default([])) | length }} DWORD(s) carry RW1C bits.
+//
+
+`timescale 1ns / 1ps
+
+module {{ module_name | default("pcileech_cfgspace_rw1c_mask") }}(
+    input  [9:0]  a,
+    output [31:0] spo
+);
+    bit [31:0] spo_r;
+    always_comb begin
+        case (a)
+{%- for index, word in rw1c_entries | default([]) %}
+            10'd{{ index }}: spo_r = 32'h{{ word }};
+{%- endfor %}
+            default: spo_r = 32'h00000000;
+        endcase
+    end
+    assign spo = spo_r;
+endmodule

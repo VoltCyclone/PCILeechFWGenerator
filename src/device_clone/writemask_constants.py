@@ -52,6 +52,32 @@ PCIE_DEVCTL2_TIMEOUT_RW_MASK = 0x0000000F
 PCIE_DEVCTL2_TIMEOUT_DISABLE_RW_MASK = 0x00000010
 PCIE_DEVCTL2_LTR_RW_MASK = 0x00000400
 
+# Write-1-to-clear (RW1C/RW1CS) status bits from the PCIe Base Specification,
+# placed in the logical DWORD that holds the register. Polarity: 1 = RW1C.
+# The shadow writemask must grant every bit set here, or the RTL can't clear it.
+TYPE0_STATUS_RW1C_MASK = 0xF9000000  # Status (0x06) bits 8, 11-15
+PM_PMCSR_RW1C_MASK = 0x00008000  # PMCSR PME_Status (bit 15)
+PCIE_DEVSTA_RW1C_MASK = 0x000F0000  # Device Status CED, NFED, FED, URD
+PCIE_LNKSTA_RW1C_MASK = 0xC0000000  # Link Status LBMS (14), LABS (15)
+# Slot Status: Attention Button Pressed, Power Fault Detected, MRL Sensor
+# Changed, Presence Detect Changed, Command Completed, DLL State Changed.
+PCIE_SLTSTA_RW1C_MASK = 0x011F0000
+PCIE_RTSTA_RW1C_MASK = 0x00010000  # Root Status PME Status (bit 16)
+# AER Uncorrectable Error Status: DLP, Surprise Down, then Poisoned TLP (12)
+# through Poisoned TLP Egress Blocked (26). Bit 0 and 6-11 are reserved.
+AER_UNCOR_STATUS_RW1C_MASK = 0x07FFF030
+# AER Correctable Error Status: Receiver Error, Bad TLP, Bad DLLP, REPLAY_NUM
+# Rollover, Replay Timer Timeout, Advisory Non-Fatal, Corrected Internal Error,
+# Header Log Overflow.
+AER_COR_STATUS_RW1C_MASK = 0x0000F1C1
+# AER Root Error Status bits 0-6 (Root Ports and RC Event Collectors only).
+AER_ROOT_ERR_STATUS_RW1C_MASK = 0x0000007F
+
+# PCI Express Capabilities register Device/Port Type values (bits 7:4).
+PCIE_PORT_TYPE_ROOT_PORT = 0x4
+PCIE_PORT_TYPE_DOWNSTREAM = 0x6
+PCIE_PORT_TYPE_RCEC = 0xA
+
 # Capability ID mappings
 CAPABILITY_NAMES = {  # pragma: no cover
     0x01: "power management",

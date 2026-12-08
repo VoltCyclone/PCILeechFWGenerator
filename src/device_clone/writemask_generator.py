@@ -17,14 +17,18 @@ Thanks @Simonrak
 
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from pcileechfwgenerator.device_clone.coe_word_order import (
     BRAM_ORDER_MARKER,
     bswap32,
     is_bram_order,
 )
+from pcileechfwgenerator.device_clone.extended_config import USER_EXT_CAP_START
 from pcileechfwgenerator.device_clone.writemask_constants import (
+    AER_COR_STATUS_RW1C_MASK,
+    AER_ROOT_ERR_STATUS_RW1C_MASK,
+    AER_UNCOR_STATUS_RW1C_MASK,
     HEADER_RW_MASK,
     MSI_ADDRESS_HIGH_RW_MASK,
     MSI_ADDRESS_LOW_RW_MASK,
@@ -34,8 +38,17 @@ from pcileechfwgenerator.device_clone.writemask_constants import (
     PCIE_DEVCTL2_LTR_RW_MASK,
     PCIE_DEVCTL2_TIMEOUT_DISABLE_RW_MASK,
     PCIE_DEVCTL2_TIMEOUT_RW_MASK,
+    PCIE_DEVSTA_RW1C_MASK,
+    PCIE_LNKSTA_RW1C_MASK,
+    PCIE_PORT_TYPE_DOWNSTREAM,
+    PCIE_PORT_TYPE_RCEC,
+    PCIE_PORT_TYPE_ROOT_PORT,
+    PCIE_RTSTA_RW1C_MASK,
     PCIE_RW_MASK,
+    PCIE_SLTSTA_RW1C_MASK,
+    PM_PMCSR_RW1C_MASK,
     PM_RW_MASK,
+    TYPE0_STATUS_RW1C_MASK,
 )
 from pcileechfwgenerator.exceptions import FileOperationError
 from pcileechfwgenerator.log_config import get_logger
@@ -69,6 +82,31 @@ except ImportError:
 
 # PCIe configuration space is 4KB (1024 DWORDs)
 CFG_SPACE_DWORDS = 1024
+
+# Generated overlay that replaces each board's all-zero default RW1C mask.
+RW1C_MASK_SV = "pcileech_cfgspace_rw1c_mask.sv"
+RW1C_MASK_MODULE = "pcileech_cfgspace_rw1c_mask"
+RW1C_MASK_TEMPLATE = "sv/pcileech_cfgspace_rw1c_mask.sv.j2"
+
+# Config bytes the 7-series hard IP forwards to the shadow BRAM. Every board's
+# pcie_7x_0.xci sets PCI_CFG_Space_Addr=0x2A (byte 0xA8) and
+# EXT_PCI_CFG_Space_Addr=0x043 (byte 0x10C), and ip_build_contract pins both.
+# The hard core answers everything else (header, PM/MSI/PCIe/MSI-X at
+# 0x40-0xA7, DSN at 0x100-0x10B) itself, so a host CfgWr there never reaches
+# the writemask or RW1C logic. RW1C bits are emitted only inside these windows.
+USER_STD_CFG_START = 0xA8
+SHADOW_CFG_WINDOWS: Tuple[Tuple[int, int], ...] = (
+    (USER_STD_CFG_START, 0x100),
+    (USER_EXT_CAP_START, 0x1000),
+)
+
+
+def in_shadow_window(
+    index: int, windows: Tuple[Tuple[int, int], ...] = SHADOW_CFG_WINDOWS
+) -> bool:
+    """Return True when DWORD ``index`` lies wholly inside a forwarded window."""
+    start = index * 4
+    return any(lo <= start and start + 4 <= hi for lo, hi in windows)
 
 
 def _to_coe_word(value: int) -> str:
@@ -116,6 +154,44 @@ class WritemaskGenerator:
         """Return the three writable-polarity MSI-X words, regardless of size."""
         return tuple(_to_coe_word(word) for word in MSIX_RW_MASK)
 
+    def parse_cfg_space(self, content: str) -> Dict[int, int]:
+        """Parse cfgspace COE text into logical DWORDs (index 0..1023).
+
+        The single parser for the final image: the writemask and the RW1C
+        mask both derive layout from what this returns.
+        """
+        dword_map: Dict[int, int] = {}
+        index = 0
+        in_data_section = False
+        swap = is_bram_order(content)
+        for raw_line in content.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith(";"):
+                continue
+            if "memory_initialization_vector" in line:
+                in_data_section = True
+                continue
+            if not in_data_section:
+                continue
+            line = line.split(";")[0].strip()
+            if not line:
+                continue
+            for token in re.split(r"[,\s]+", line):
+                if not token:
+                    continue
+                if token.lower().startswith("0x"):
+                    token = token[2:]
+                if not re.fullmatch(r"[0-9a-fA-F]{1,8}", token):
+                    continue
+                if index >= CFG_SPACE_DWORDS:
+                    break
+                value = int(token, 16)
+                dword_map[index] = bswap32(value) if swap else value
+                index += 1
+            if index >= CFG_SPACE_DWORDS:
+                break
+        return dword_map
+
     def read_cfg_space(self, file_path: Path) -> Dict[int, int]:
         """
         Read configuration space from COE file with flexible parsing.
@@ -132,57 +208,8 @@ class WritemaskGenerator:
         Returns:
             Dictionary mapping dword index to value (0..1023)
         """
-        dword_map: Dict[int, int] = {}
-        index = 0
-        in_data_section = False
-
         try:
-            content = file_path.read_text()
-            swap = is_bram_order(content)
-            for raw_line in content.splitlines():
-                line = raw_line.strip()
-
-                # Skip comments and empty lines
-                if not line or line.startswith(";"):
-                    continue
-
-                # Check for data section start
-                if "memory_initialization_vector" in line:
-                    in_data_section = True
-                    continue
-
-                if not in_data_section:
-                    continue
-
-                # Split on semicolon to handle inline comments
-                line = line.split(";")[0].strip()
-                if not line:
-                    continue
-
-                # Extract hex tokens (comma or whitespace separated)
-                tokens = re.split(r"[,\s]+", line)
-                for token in tokens:
-                    if not token:
-                        continue
-
-                    # Strip optional 0x prefix
-                    if token.lower().startswith("0x"):
-                        token = token[2:]
-
-                    # Validate hex format (1-8 digits)
-                    if not re.fullmatch(r"[0-9a-fA-F]{1,8}", token):
-                        continue
-
-                    if index >= CFG_SPACE_DWORDS:
-                        break
-
-                    value = int(token, 16)
-                    dword_map[index] = bswap32(value) if swap else value
-                    index += 1
-
-                if index >= CFG_SPACE_DWORDS:
-                    break
-
+            dword_map = self.parse_cfg_space(file_path.read_text())
         except Exception as e:
             log_error_safe(
                 self.logger,
@@ -368,12 +395,18 @@ class WritemaskGenerator:
 
         return capabilities
 
-    def build_writemask(self, dword_map: Dict[int, int]) -> List[int]:
+    def build_writemask(
+        self, dword_map: Dict[int, int], include_rw1c: bool = True
+    ) -> List[int]:
         """Build 1024 logical DWORD masks without file IO or mutating the image.
 
         Start read-only and explicitly grant supported Type-0 header and
         standard-capability writes. Layout comes only from the final cfg image.
-        Extended space remains read-only because shadow RAM lacks RW1C support.
+        Every bit of :meth:`build_rw1c_mask` is also granted, because the RTL
+        clears an RW1C bit only where the writemask allows the write. Extended
+        space stays read-only except those AER RW1C status bits. Pass
+        ``include_rw1c=False`` when the board RTL has no RW1C mask: granting
+        the bits there would turn write-1-to-clear into plain read/write.
         """
         mask = [0] * CFG_SPACE_DWORDS
         mask[: len(HEADER_RW_MASK)] = HEADER_RW_MASK
@@ -445,11 +478,129 @@ class WritemaskGenerator:
             end = min(start + len(words), limit)
             mask[start:end] = words[: end - start]
 
+        if include_rw1c:
+            for index, bits in enumerate(self._rw1c_mask(dword_map, capabilities)):
+                mask[index] |= bits
         return mask
 
-    def render_writemask_coe(self, dword_map: Dict[int, int]) -> str:
+    def build_rw1c_mask(
+        self,
+        dword_map: Dict[int, int],
+        windows: Optional[Tuple[Tuple[int, int], ...]] = SHADOW_CFG_WINDOWS,
+    ) -> List[int]:
+        """Build 1024 logical DWORD RW1C masks from the final cfg image.
+
+        Bits come from the spec definitions in writemask_constants, placed by
+        the image's own capability walk (the same one build_writemask uses).
+        Only DWORDs inside ``windows`` keep their bits; pass ``None`` to get
+        the full spec-derived mask regardless of hard-IP ownership.
+        """
+        return self._rw1c_mask(dword_map, self.locate_capabilities(dword_map), windows)
+
+    def _rw1c_mask(
+        self,
+        dword_map: Dict[int, int],
+        capabilities: Dict[str, int],
+        windows: Optional[Tuple[Tuple[int, int], ...]] = SHADOW_CFG_WINDOWS,
+    ) -> List[int]:
+        mask = [0] * CFG_SPACE_DWORDS
+        std_offsets = sorted(o for o in capabilities.values() if o < 0x100)
+        ext_offsets = sorted(o for o in capabilities.values() if o >= 0x100)
+
+        def grant(index: int, bits: int, limit: int) -> None:
+            # Never spill past the structure that owns the register.
+            if index < limit:
+                mask[index] |= bits
+
+        mask[1] |= TYPE0_STATUS_RW1C_MASK
+
+        port_type = None
+        pcie_offset = capabilities.get("0x10")
+        if pcie_offset is not None and pcie_offset < 0x100:
+            port_type = (dword_map.get(pcie_offset // 4, 0) >> 20) & 0xF
+        root = port_type in (PCIE_PORT_TYPE_ROOT_PORT, PCIE_PORT_TYPE_RCEC)
+
+        for cap_id, offset in capabilities.items():
+            start = offset // 4
+            header = dword_map.get(start, 0)
+            if offset < 0x100:
+                limit = next((o // 4 for o in std_offsets if o > offset), 0x40)
+                if cap_id == "0x01" and (header >> 27) & 0x1F:
+                    # PME_Status is RW1C only when PME_Support names a state.
+                    grant(start + 1, PM_PMCSR_RW1C_MASK, limit)
+                elif cap_id == "0x10":
+                    grant(start + 2, PCIE_DEVSTA_RW1C_MASK, limit)
+                    slot_port = port_type in (
+                        PCIE_PORT_TYPE_ROOT_PORT,
+                        PCIE_PORT_TYPE_DOWNSTREAM,
+                    )
+                    if slot_port and dword_map.get(start + 3, 0) & (1 << 21):
+                        # LBMS/LABS: Downstream Ports with Link Bandwidth
+                        # Notification only; RsvdZ elsewhere.
+                        grant(start + 4, PCIE_LNKSTA_RW1C_MASK, limit)
+                    if slot_port and header & (1 << 24):
+                        grant(start + 6, PCIE_SLTSTA_RW1C_MASK, limit)
+                    if root:
+                        grant(start + 8, PCIE_RTSTA_RW1C_MASK, limit)
+            elif cap_id == "0x0001":
+                limit = next(
+                    (o // 4 for o in ext_offsets if o > offset), CFG_SPACE_DWORDS
+                )
+                grant(start + 1, AER_UNCOR_STATUS_RW1C_MASK, limit)
+                grant(start + 4, AER_COR_STATUS_RW1C_MASK, limit)
+                if root:
+                    grant(start + 12, AER_ROOT_ERR_STATUS_RW1C_MASK, limit)
+
+        if windows is not None:
+            mask = [
+                bits if in_shadow_window(index, windows) else 0
+                for index, bits in enumerate(mask)
+            ]
+        return mask
+
+    def rw1c_mask_entries(self, rw1c_mask: List[int]) -> List[Tuple[int, str]]:
+        """Return ``(dword_index, word)`` for each non-zero RW1C DWORD.
+
+        Words use the writemask COE serializer, so the SV ``spo`` and the
+        writemask DROM output put every config byte on the same bit lanes.
+        """
+        return [
+            (index, _to_bram_word(bits))
+            for index, bits in enumerate(rw1c_mask[:CFG_SPACE_DWORDS])
+            if bits
+        ]
+
+    def render_rw1c_mask_sv(
+        self, dword_map: Dict[int, int], renderer: Optional[Any] = None
+    ) -> str:
+        """Render ``pcileech_cfgspace_rw1c_mask.sv`` for the final cfg image."""
+        if renderer is None:
+            from pcileechfwgenerator.templating.template_renderer import (
+                TemplateRenderer,
+            )
+
+            renderer = TemplateRenderer()
+        entries = self.rw1c_mask_entries(self.build_rw1c_mask(dword_map))
+        log_info_safe(
+            self.logger,
+            safe_format(
+                "RW1C mask: {count} shadow DWORD(s) with write-1-to-clear bits",
+                count=len(entries),
+            ),
+            prefix="WRITEMASK",
+        )
+        return renderer.render_template(
+            RW1C_MASK_TEMPLATE,
+            {"rw1c_entries": entries, "module_name": RW1C_MASK_MODULE},
+        )
+
+    def render_writemask_coe(
+        self, dword_map: Dict[int, int], include_rw1c: bool = True
+    ) -> str:
         """Render the final-image policy as COE text without temporary files."""
-        return self._format_writemask_coe(self.build_writemask(dword_map))
+        return self._format_writemask_coe(
+            self.build_writemask(dword_map, include_rw1c=include_rw1c)
+        )
 
     def generate_writemask(
         self,

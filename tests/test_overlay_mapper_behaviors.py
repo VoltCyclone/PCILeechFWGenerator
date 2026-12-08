@@ -2,6 +2,10 @@
 
 
 from pcileechfwgenerator.device_clone.overlay_mapper import OverlayMapper
+from pcileechfwgenerator.device_clone.writemask_constants import (
+    AER_COR_STATUS_RW1C_MASK,
+    AER_UNCOR_STATUS_RW1C_MASK,
+)
 
 
 def _make_config_and_caps():
@@ -42,7 +46,7 @@ def _overlay_regs(mapper, config_space, capabilities):
     )  # (set of reg nums, map to mask)
 
 
-def test_includes_aer_rw1c_even_with_full_mask():
+def test_includes_aer_rw1c_status_with_spec_mask():
     config_space, capabilities = _make_config_and_caps()
     mapper = OverlayMapper()
 
@@ -55,9 +59,9 @@ def test_includes_aer_rw1c_even_with_full_mask():
     assert aer_usts_reg in regs, "AER Uncorrectable Error Status must be included"
     assert aer_csts_reg in regs, "AER Correctable Error Status must be included"
 
-    # Masks should be full for RW1C status registers per definitions
-    assert masks[aer_usts_reg] == 0xFFFFFFFF
-    assert masks[aer_csts_reg] == 0xFFFFFFFF
+    # Masks are the spec-defined RW1C status bits, reserved bits excluded
+    assert masks[aer_usts_reg] == AER_UNCOR_STATUS_RW1C_MASK
+    assert masks[aer_csts_reg] == AER_COR_STATUS_RW1C_MASK
 
 
 def test_includes_partial_mask_pcie_device_ctrl_status():
