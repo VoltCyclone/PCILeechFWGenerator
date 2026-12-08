@@ -48,6 +48,84 @@ else:
 
 TOOLS_ROOT = Path("/tools/Xilinx")  # pattern: /tools/Xilinx/<version>/Vivado
 
+# Variables Vivado reads to find license files. AMD documents
+# XILINXD_LICENSE_FILE; LM_LICENSE_FILE is the generic FlexNet one.
+LICENSE_ENV_VARS = ("XILINXD_LICENSE_FILE", "LM_LICENSE_FILE")
+_LICENSE_NOTICE_LOGGED = False
+
+
+def sudo_user_home() -> Optional[Path]:
+    """Home of the user who ran sudo, when this process is root under sudo."""
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return None
+    user = os.environ.get("SUDO_USER")
+    if not user or user == "root":
+        return None
+    try:
+        import pwd
+
+        home = Path(pwd.getpwnam(user).pw_dir)
+    except (ImportError, KeyError):
+        return None
+    return home if home.is_absolute() else None
+
+
+def has_license_files(directory: Path) -> bool:
+    """Whether *directory* holds at least one ``*.lic`` file."""
+    try:
+        return directory.is_dir() and any(
+            # Root reads this folder on the user's behalf: skip symlinks.
+            entry.suffix.lower() == ".lic"
+            and not entry.is_symlink()
+            and entry.is_file()
+            for entry in directory.iterdir()
+        )
+    except OSError:
+        return False
+
+
+def license_dirs() -> Dict[str, Optional[Path]]:
+    """Return the ~/.Xilinx folders Vivado may read: ours and the sudo user's."""
+    home = sudo_user_home()
+    return {
+        "process": Path.home() / ".Xilinx",
+        "sudo_user": home / ".Xilinx" if home else None,
+    }
+
+
+def vivado_environment(base: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Environment for a Vivado child process.
+
+    Vivado 2026.1+ won't start without a license, and looks for node-locked
+    licenses in $HOME/.Xilinx. sudo (and always sudo-rs, the default on Ubuntu
+    25.10+) runs us with HOME=/root and drops XILINXD_LICENSE_FILE, so a
+    license the user saved in their own ~/.Xilinx is invisible. When neither
+    license variable is set, point XILINXD_LICENSE_FILE at the sudo user's
+    folder, followed by this process's own, if they hold license files.
+    """
+    env = dict(os.environ if base is None else base)
+    if any(env.get(name, "").strip() for name in LICENSE_ENV_VARS):
+        return env
+    dirs = license_dirs()
+    sudo_dir = dirs["sudo_user"]
+    if sudo_dir is None or not has_license_files(sudo_dir):
+        return env
+    search = [str(sudo_dir)]
+    own_dir = dirs["process"]
+    if own_dir and own_dir != sudo_dir and has_license_files(own_dir):
+        search.append(str(own_dir))
+    env["XILINXD_LICENSE_FILE"] = ":".join(search)
+    global _LICENSE_NOTICE_LOGGED
+    if not _LICENSE_NOTICE_LOGGED:
+        _LICENSE_NOTICE_LOGGED = True
+        log_info_safe(
+            LOG,
+            "Using the Vivado license in the sudo user's ~/.Xilinx folder",
+            prefix="VIVADO",
+        )
+    return env
+
+
 # ───────────────────────── Internals ──────────────────────────
 
 def _iter_candidate_dirs():
@@ -181,6 +259,7 @@ def get_vivado_version(vivado_exec: str) -> str:
     try:
         res = subprocess.run(
             [vivado_exec, "-version"],
+            env=vivado_environment(),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -250,6 +329,7 @@ def run_vivado_command(
                 stderr=subprocess.STDOUT,
                 text=True,
                 cwd=cwd,
+                env=vivado_environment(),
             )
 
             reporter = VivadoErrorReporter(use_colors=True)
@@ -295,6 +375,7 @@ def run_vivado_command(
         stderr=subprocess.PIPE,
         text=True,
         cwd=cwd,
+        env=vivado_environment(),
         timeout=timeout,
         check=True,
     )

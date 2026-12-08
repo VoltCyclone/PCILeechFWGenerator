@@ -647,6 +647,23 @@ def _vivado_version() -> Optional[str]:
     return None
 
 
+def _vivado_license() -> dict[str, Any]:
+    """Where Vivado could find a license, as booleans; never paths."""
+    from .vivado_handling.vivado_utils import (
+        LICENSE_ENV_VARS,
+        has_license_files,
+        license_dirs,
+    )
+
+    dirs = license_dirs()
+    sudo_dir = dirs["sudo_user"]
+    return {
+        "env_set": any(os.environ.get(name, "").strip() for name in LICENSE_ENV_VARS),
+        "process_home": has_license_files(dirs["process"]),
+        "sudo_user_home": None if sudo_dir is None else has_license_files(sudo_dir),
+    }
+
+
 def _board_count() -> Optional[int]:
     from .device_clone.board_config import list_supported_boards
 
@@ -677,6 +694,7 @@ def _environment() -> dict[str, Any]:
         "container_runtime": runtime,
         "container_runtime_version": runtime_version,
         "vivado": _probe(_vivado_version),
+        "vivado_license": _probe(_vivado_license),
         "vfio_dev": _probe(lambda: Path("/dev/vfio/vfio").exists(), False),
         "vfio_pci_loaded": _probe(lambda: Path("/sys/module/vfio_pci").is_dir(), False),
         "iommu_enabled": _probe(_iommu_enabled, False),
