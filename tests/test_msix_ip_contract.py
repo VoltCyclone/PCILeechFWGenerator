@@ -368,3 +368,113 @@ def test_production_config_cannot_omit_critical_fields(field, value):
     extra = replace(_msix_extra(), **{field: value})
     with pytest.raises(PcieIpOverrideError):
         validate_donor_ip_build_config(extra)
+
+
+def _realtek_style_extra() -> DonorPCIeIPConfig:
+    # Registers in a 64-bit BAR2, MSI-X table and PBA in a 64-bit BAR4: the
+    # layout Vivado 2026.2 rejected as BAR_4 ("Valid values are - BAR_3:2,
+    # BAR_5:4").
+    from pcileechfwgenerator.device_clone.served_bar import ServedBar
+
+    return DonorPCIeIPConfig(
+        class_code=0x020000,
+        msix_enabled=True,
+        msix_table_size=4,
+        msix_table_bir=4,
+        msix_table_offset=0x0,
+        msix_pba_bir=4,
+        msix_pba_offset=0x800,
+        served_bars=(
+            ServedBar(
+                index=2, size=0x1000, is_memory=True, is_64bit=True, role="registers"
+            ),
+            ServedBar(
+                index=4,
+                size=0x4000,
+                is_memory=True,
+                is_64bit=True,
+                prefetchable=True,
+                role="msix",
+            ),
+        ),
+    )
+
+
+class TestMsixBirOn64BitBar:
+    def test_bir_uses_the_pair_form_vivado_lists(self):
+        tcl = generate_pcie_ip_override_tcl(
+            _capture_donor(), extra=_realtek_style_extra()
+        )
+        assert "CONFIG.MSIx_Table_BIR BAR_5:4" in tcl
+        assert "CONFIG.MSIx_PBA_BIR BAR_5:4" in tcl
+        bir_lines = [
+            line.strip()
+            for line in tcl.splitlines()
+            if line.strip().startswith(("CONFIG.MSIx_Table_BIR", "CONFIG.MSIx_PBA_BIR"))
+        ]
+        assert bir_lines and all("BAR_5:4" in line for line in bir_lines)
+
+    def test_32bit_bir_beside_a_64bit_bar_keeps_the_single_form(self):
+        from dataclasses import replace
+
+        from pcileechfwgenerator.device_clone.served_bar import ServedBar
+
+        extra = replace(
+            _realtek_style_extra(),
+            msix_table_bir=0,
+            msix_pba_bir=0,
+            served_bars=(
+                ServedBar(index=0, size=0x4000, is_memory=True, role="msix"),
+                ServedBar(
+                    index=2,
+                    size=0x1000,
+                    is_memory=True,
+                    is_64bit=True,
+                    role="registers",
+                ),
+            ),
+        )
+        tcl = generate_pcie_ip_override_tcl(_capture_donor(), extra=extra)
+        assert "CONFIG.MSIx_Table_BIR BAR_0" in tcl
+        assert "CONFIG.MSIx_PBA_BIR BAR_0" in tcl
+        assert "BAR_1:0" not in tcl
+
+    @pytest.mark.parametrize("bir", [3, 5])
+    def test_bir_on_an_upper_half_is_rejected(self, bir):
+        # BAR3 and BAR5 are the upper halves of the served BAR2 and BAR4 pairs.
+        from dataclasses import replace
+
+        extra = replace(_realtek_style_extra(), msix_pba_bir=bir)
+        with pytest.raises(ValueError, match="does not name a served BAR"):
+            generate_pcie_ip_override_tcl(_capture_donor(), extra=extra)
+
+    def test_32bit_bar_keeps_the_single_form(self):
+        tcl = generate_pcie_ip_override_tcl(
+            _capture_donor(), extra=_msix_extra(is_64bit=False)
+        )
+        assert "CONFIG.MSIx_Table_BIR BAR_0" in tcl
+        assert "BAR_1:0" not in tcl
+
+    @pytest.mark.parametrize("readback", ["BAR_5:4", "BAR_4", "bar_5:4"])
+    def test_readback_accepts_either_spelling(self, readback):
+        tcl = generate_pcie_ip_override_tcl(
+            _capture_donor(), extra=_realtek_style_extra()
+        )
+        err, state = _run(
+            tcl,
+            normalize={
+                "CONFIG.MSIx_Table_BIR": readback,
+                "CONFIG.MSIx_PBA_BIR": readback,
+            },
+        )
+        assert err is None
+        assert state["generated"]
+
+    @pytest.mark.parametrize("readback", ["BAR_3:2", "BAR_2"])
+    def test_readback_of_another_bar_still_fails(self, readback):
+        tcl = generate_pcie_ip_override_tcl(
+            _capture_donor(), extra=_realtek_style_extra()
+        )
+        err, _ = _run(tcl, normalize={"CONFIG.MSIx_Table_BIR": readback})
+        assert err is not None
+        assert "CONFIG.MSIx_Table_BIR" in err

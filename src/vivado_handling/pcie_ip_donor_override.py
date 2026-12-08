@@ -35,6 +35,7 @@ independent and write the same value computed from the same donor cap.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Optional, cast
@@ -478,6 +479,32 @@ def validate_donor_ip_build_config(extra: "DonorPCIeIPConfig | None") -> None:
         raise PcieIpOverrideError(reason)
 
 
+_BAR_PAIR = re.compile(r"BAR_(\d):(\d)")
+
+
+def _bar64_lower_indices(extra: "DonorPCIeIPConfig") -> "set[int]":
+    """Return the enabled BARs that are the lower half of a 64-bit pair."""
+    if extra.served_bars:
+        served = served_bars_from_config({"served_bars": extra.served_bars}) or ()
+        return {bar.index for bar in served if bar.is_memory and bar.is_64bit}
+    if extra.bar_aperture_size is None:
+        return set()
+    is_memory = extra.bar_is_memory is None or bool(extra.bar_is_memory)
+    if not (is_memory and extra.bar_is_64bit):
+        return set()
+    return {0 if extra.bar_index is None else extra.bar_index}
+
+
+def _msix_bir_token(bir: int, bar64_lowers: "set[int]") -> str:
+    """MSI-X BIR value as the pcie_7x core spells it.
+
+    The core lists a 64-bit BAR only as its pair, BAR_<N+1>:<N>; Vivado 2026.2
+    rejects the bare BAR_<N> for one (IP_Flow 19-3461, "Valid values are -
+    BAR_3:2, BAR_5:4").
+    """
+    return f"BAR_{bir + 1}:{bir}" if bir in bar64_lowers else f"BAR_{bir}"
+
+
 def _is_mandatory_key(key: str) -> bool:
     return (
         key in _IDENTITY_KEYS
@@ -498,12 +525,6 @@ def _mandatory_checks(
     ``kind`` selects the read-back comparison: ``hex`` (bare-hex IDs), ``bool``,
     ``dec`` (integers), ``bar`` / ``bar64`` (MSI-X BIR tokens) or ``token``.
     """
-    pair_lower = None
-    if extra is not None and extra.bar_aperture_size is not None:
-        is_memory = extra.bar_is_memory is None or bool(extra.bar_is_memory)
-        if is_memory and extra.bar_is_64bit:
-            pair_lower = 0 if extra.bar_index is None else extra.bar_index
-
     checks: "dict[str, str]" = {}
     for line in lines:
         key, value = line.split(None, 1)
@@ -512,9 +533,9 @@ def _mandatory_checks(
         if key in _IDENTITY_KEYS:
             kind = "hex"
         elif key in _MSIX_BIR_KEYS:
-            # A 64-bit pair can read back as BAR_<N+1>:<N>; only the lower BAR
-            # of that pair is verified.
-            kind = "bar64" if value == f"BAR_{pair_lower}" else "bar"
+            # A 64-bit pair is written as BAR_<N+1>:<N>; the read-back may use
+            # either spelling, so only the lower BAR of the pair is verified.
+            kind = "bar64" if _BAR_PAIR.fullmatch(value) else "bar"
         elif value in ("true", "false"):
             kind = "bool"
         elif value.isdigit():
@@ -559,8 +580,9 @@ proc _pcileech_value_matches {kind expected actual} {
             return [expr {[string is true $expected] == [string is true $actual]}]
         }
         bar64 {
-            if {[regexp -nocase {^BAR_([0-9]+)$} $expected -> want] &&
-                [regexp -nocase {^BAR_[0-9]+:([0-9]+)$} $actual -> lower]} {
+            if {[regexp -nocase {^BAR_([0-9]+):([0-9]+)$} $expected -> hi want] &&
+                ([regexp -nocase {^BAR_[0-9]+:([0-9]+)$} $actual -> lower] ||
+                 [regexp -nocase {^BAR_([0-9]+)$} $actual -> lower])} {
                 return [expr {[scan $lower %d] == [scan $want %d]}]
             }
             return 0
@@ -757,9 +779,24 @@ def _format_extra_config_lines(extra: "DonorPCIeIPConfig") -> list[str]:
 
             out.append("CONFIG.MSIx_Enabled true")
             out.append(f"CONFIG.MSIx_Table_Size {extra.msix_table_size}")
-            out.append(f"CONFIG.MSIx_Table_BIR BAR_{extra.msix_table_bir}")
+            if extra.served_bars:
+                served = served_bars_from_config({"served_bars": extra.served_bars})
+                served_indices = {bar.index for bar in served or ()}
+                for label, bir in (
+                    ("msix_table_bir", cast(int, extra.msix_table_bir)),
+                    ("msix_pba_bir", cast(int, extra.msix_pba_bir)),
+                ):
+                    if bir not in served_indices:
+                        raise ValueError(
+                            f"{label} {bir} does not name a served BAR "
+                            f"(served: {sorted(served_indices)})"
+                        )
+            bar64_lowers = _bar64_lower_indices(extra)
+            table_bir = _msix_bir_token(cast(int, extra.msix_table_bir), bar64_lowers)
+            pba_bir = _msix_bir_token(cast(int, extra.msix_pba_bir), bar64_lowers)
+            out.append(f"CONFIG.MSIx_Table_BIR {table_bir}")
             out.append(f"CONFIG.MSIx_Table_Offset {extra.msix_table_offset}")
-            out.append(f"CONFIG.MSIx_PBA_BIR BAR_{extra.msix_pba_bir}")
+            out.append(f"CONFIG.MSIx_PBA_BIR {pba_bir}")
             out.append(f"CONFIG.MSIx_PBA_Offset {extra.msix_pba_offset}")
 
     if extra.aer_enabled is not None:
