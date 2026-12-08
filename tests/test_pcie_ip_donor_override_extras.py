@@ -206,7 +206,6 @@ class TestDonorPCIeIPConfigDataclass:
         assert cfg.msix_table_offset is None
         assert cfg.msix_pba_bir is None
         assert cfg.msix_pba_offset is None
-        assert cfg.aer_enabled is None
         assert cfg.ari_forwarding_supported is None
         assert cfg.cpl_timeout_ranges is None
         assert cfg.cpl_timeout_disable_supported is None
@@ -233,13 +232,16 @@ class TestExtraEmissionMechanism:
     """The TCL builder emits one CONFIG.<key> line per non-None extra field."""
 
     def test_omits_keys_for_none_fields(self):
-        # An extra with every field None must not introduce any new CONFIG.*
-        # lines beyond the original five.
+        # An extra with every field None adds no donor CONFIG.* lines; only the
+        # five IDs and the always-off hard AER remain.
         tcl = generate_pcie_ip_override_tcl(_intel_donor(), extra=DonorPCIeIPConfig())
         config_lines = [
-            line for line in tcl.splitlines() if line.strip().startswith("CONFIG.")
+            line.strip()
+            for line in tcl.splitlines()
+            if line.strip().startswith("CONFIG.")
         ]
-        assert len(config_lines) == 5  # Vendor, Device, SVID, SID, Rev
+        assert len(config_lines) == 6  # Vendor, Device, SVID, SID, Rev, AER off
+        assert config_lines[-1] == "CONFIG.AER_Enabled false"
 
     def test_applies_properties_resiliently_not_atomically(self):
         # Each CONFIG.* is applied under its own catch, not as one atomic
@@ -547,11 +549,10 @@ class TestMsixBundleEmission:
 
 
 class TestAerAndAriEmission:
-    @pytest.mark.parametrize("value,token", [(True, "true"), (False, "false")])
-    def test_emits_aer_enabled(self, value, token):
-        extra = DonorPCIeIPConfig(aer_enabled=value)
-        tcl = generate_pcie_ip_override_tcl(_intel_donor(), extra=extra)
-        assert f"CONFIG.AER_Enabled {token}" in tcl
+    def test_hard_aer_is_always_disabled(self):
+        tcl = generate_pcie_ip_override_tcl(_intel_donor(), extra=DonorPCIeIPConfig())
+        assert "CONFIG.AER_Enabled false" in tcl
+        assert "CONFIG.AER_Enabled true" not in tcl
 
     @pytest.mark.parametrize("value,token", [(True, "true"), (False, "false")])
     def test_emits_ari_forwarding(self, value, token):
@@ -559,9 +560,8 @@ class TestAerAndAriEmission:
         tcl = generate_pcie_ip_override_tcl(_intel_donor(), extra=extra)
         assert f"CONFIG.ARI_Forwarding_Supported {token}" in tcl
 
-    def test_none_emits_neither(self):
+    def test_none_emits_no_ari(self):
         tcl = generate_pcie_ip_override_tcl(_intel_donor(), extra=DonorPCIeIPConfig())
-        assert "AER_Enabled" not in tcl
         assert "ARI_Forwarding_Supported" not in tcl
 
 
@@ -683,7 +683,6 @@ class TestApplyWithExtra:
 
         extra = DonorPCIeIPConfig(
             class_code=0x020000,
-            aer_enabled=True,
             link_speed=2,
             link_width=4,
         )
@@ -691,7 +690,7 @@ class TestApplyWithExtra:
 
         body = result["override_path"].read_text()
         assert "CONFIG.Class_Code_Base 02" in body
-        assert "CONFIG.AER_Enabled true" in body
+        assert "CONFIG.AER_Enabled false" in body
         assert "CONFIG.LINK_CAP_MAX_LINK_SPEED 2" in body
         assert "CONFIG.LINK_CAP_MAX_LINK_WIDTH 4" in body
 
@@ -705,11 +704,14 @@ class TestApplyWithExtra:
         # No `extra=` kwarg — must behave exactly like the pre-change code path.
         result = apply_pcie_ip_donor_override(tmp_path, _intel_donor())
         body = result["override_path"].read_text()
-        # Only the five identification lines, no extras.
+        # The five identification lines plus the always-off hard AER.
         config_lines = [
-            line for line in body.splitlines() if line.strip().startswith("CONFIG.")
+            line.strip()
+            for line in body.splitlines()
+            if line.strip().startswith("CONFIG.")
         ]
-        assert len(config_lines) == 5
+        assert len(config_lines) == 6
+        assert config_lines[-1] == "CONFIG.AER_Enabled false"
 
 
 class TestDonorPCIeIPConfigExtractor:
@@ -759,7 +761,7 @@ class TestDonorPCIeIPConfigExtractor:
         assert cfg.msix_table_offset is None
         assert cfg.msix_pba_bir is None
         assert cfg.msix_pba_offset is None
-        assert cfg.aer_enabled is True
+        assert not hasattr(cfg, "aer_enabled")
         assert cfg.ari_forwarding_supported is False
         assert cfg.cpl_timeout_ranges == "BCD"
         assert cfg.cpl_timeout_disable_supported is True

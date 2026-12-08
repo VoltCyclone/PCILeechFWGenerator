@@ -287,8 +287,15 @@ def test_explicit_unqualified_policy_retains_strict_readback(qualified):
     )
 
 
-@pytest.mark.parametrize("aer", ["true", "false"])
-def test_aer_on_and_off_are_both_qualified(qualified, aer):
-    """Both proven by the controller campaign (2026-11-12 off, 2026-11-19 on)."""
-    result = run_qualified(qualified, changes={"CONFIG.AER_Enabled": aer})
+def test_aer_off_is_qualified(qualified):
+    """Proven by the controller campaign (2026-11-12 off, 2026-11-19 on)."""
+    result = run_qualified(qualified, changes={"CONFIG.AER_Enabled": "false"})
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_core_keeping_hard_aer_on_is_refused(qualified):
+    # The override always disables the hard AER (it self-loops at 0x10C); a
+    # core that ignores that write must stop the build, qualified or not.
+    result = run_qualified(qualified, changes={"CONFIG.AER_Enabled": "true"})
+    assert result.returncode != 0
+    assert "CONFIG.AER_Enabled (expected false, got true)" in result.stderr

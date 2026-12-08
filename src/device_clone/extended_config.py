@@ -5,6 +5,11 @@ The FPGA PCIe core owns a hard Device Serial Number capability at
 0x100-0x10B whose next-pointer targets 0x10C.  The donor's remaining
 extended capabilities are therefore re-laid contiguously from 0x10C with
 rewritten next-pointers.
+
+The donor's AER is relocated like any other capability and served from the
+shadow BRAM. The hard AER is always disabled (see
+``vivado_handling.pcie_ip_donor_override.HARD_AER_DISABLED_LINE``) because the
+core would otherwise place it at 0x10C with a next-pointer to itself.
 """
 
 from __future__ import annotations
@@ -24,8 +29,16 @@ from pcileechfwgenerator.pci_capability.types import CapabilityInfo
 # First offset available to the relocated user chain (core DSN owns 0x100-0x10B).
 USER_EXT_CAP_START = 0x10C
 
+_AER_CAP_ID = 0x0001
 _DSN_CAP_ID = 0x0003
 _ARI_CAP_ID = 0x000E
+
+# Structure length to copy when the donor's next-pointer cannot size a
+# capability (terminal or pointing backwards). AER spans 0x00-0x47 when every
+# optional block is present (Root Port registers, TLP Prefix Log); the generic
+# EXT_CAP_SIZE_DEFAULT would cut its Header Log short and let the next
+# relocated capability overlap it.
+_EXT_CAP_LENGTH_FALLBACK = {_AER_CAP_ID: 0x48}
 
 # Donor capabilities replaced by the core's hard IP.
 EXT_CAP_DROP = frozenset({_DSN_CAP_ID})
@@ -47,7 +60,7 @@ def _body_length(cap: CapabilityInfo, limit: int) -> int:
         length = cap.next_ptr - cap.offset
     else:
         # Terminal (or non-monotonic pointer): conservative fixed length.
-        length = EXT_CAP_SIZE_DEFAULT
+        length = max(EXT_CAP_SIZE_DEFAULT, _EXT_CAP_LENGTH_FALLBACK.get(cap.cap_id, 0))
     return max(4, min(length, limit - cap.offset))
 
 
@@ -72,7 +85,8 @@ def build_relocated_extended_config(config_hex: str) -> str:
     out = bytearray(size)
     out[:PCI_EXT_CAP_START] = donor[:PCI_EXT_CAP_START]
     dsn_hdr = (
-        _DSN_CAP_ID | (1 << PCI_EXT_CAP_VERSION_SHIFT)
+        _DSN_CAP_ID
+        | (1 << PCI_EXT_CAP_VERSION_SHIFT)
         | (USER_EXT_CAP_START << PCI_EXT_CAP_NEXT_PTR_SHIFT)
     )
     out[PCI_EXT_CAP_START : PCI_EXT_CAP_START + 4] = dsn_hdr.to_bytes(4, "little")

@@ -88,7 +88,9 @@ def startup_qualification_guard_tcl(
         '    if {$value ni {false 0}} {error "Unqualified requester CONFIG.$key"}\n'
         "}\n"
         # AER on and off are both proven (2026-11-12 and 2026-11-19 campaigns):
-        # the DRP word at 0x019 and the controller result are identical.
+        # the DRP word at 0x019 and the controller result are identical. The
+        # donor override now always writes AER_Enabled false (RAM-130) and
+        # reads it back before this guard runs, so only "off" reaches here.
         "set value [string tolower [string trim "
         "[get_property CONFIG.AER_Enabled $_startup_ip]]]\n"
         'if {$value ni {false 0 true 1}} {error "Unqualified requester CONFIG.AER_Enabled"}\n'

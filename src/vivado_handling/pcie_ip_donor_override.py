@@ -16,7 +16,10 @@ it. Board project scripts are not staged.
 Coverage:
 
 - closed end-to-end: Class_Code (A4), LinkCap (A7), MPS (A8),
-  AER (C1), DSN (C2), ARI (C3), Cpl_Timeout (D2), served BAR aperture (A5)
+  DSN (C2), ARI (C3), Cpl_Timeout (D2), served BAR aperture (A5)
+- AER (C1) is never taken from the donor: the hard AER is always disabled
+  and the donor's AER is served from the shadow extended space instead (see
+  ``HARD_AER_DISABLED_LINE``).
 - MSI-X (A6) is advertised only with a validated layout and generated subsystem.
 - A5/C scope: the primary register BAR and optionally a separate MSI-X BAR are
   mirrored at their real donor indices, with exact independent apertures.
@@ -203,8 +206,8 @@ class DonorPCIeIPConfig:
     msix_pba_bir: Optional[int] = None  # 0..5
     msix_pba_offset: Optional[int] = None
 
-    # C1 / C3 — Capability enables
-    aer_enabled: Optional[bool] = None
+    # C3 — Capability enables. There is no AER enable: the hard AER is always
+    # off (see HARD_AER_DISABLED_LINE).
     ari_forwarding_supported: Optional[bool] = None
 
     # D2 — Completion-timeout policy (DevCap2 bits 3:0, as a range-letter token).
@@ -233,6 +236,18 @@ class DonorPCIeIPConfig:
 
 _OVERRIDE_FILENAME = "pcileech_donor_ip_overrides.tcl"
 
+# The hard AER is always off, whatever the donor reports. Every board XCI sets
+# EXT_PCI_CFG_Space_Addr=0x043, so the user extended space starts at 0x10C,
+# right after the hard DSN at 0x100. With AER_Enabled=true, pcie_7x v3.3
+# (Vivado 2026.1) places the hard AER at that same 0x10C and points it at
+# itself (DSN_CAP_NEXTPTR=0x10C, AER_BASE_PTR=0x10C, AER_CAP_NEXTPTR=0x10C), so
+# a host walking the extended chain loops at 0x10C and never reaches the
+# relocated donor chain. With AER off the core's chain is DSN@0x100 -> 0x10C.
+# A donor's AER is relocated to 0x10C+ by extended_config and served from the
+# shadow BRAM, whose RW1C mask covers the AER status registers. Mandatory, so
+# a core that ignores the write cannot bring the loop back.
+HARD_AER_DISABLED_LINE = "CONFIG.AER_Enabled false"
+
 
 def generate_pcie_ip_override_tcl(
     donor: DonorIDs,
@@ -247,13 +262,14 @@ def generate_pcie_ip_override_tcl(
     Exactly one IP must match ``ip_name``; a missing or ambiguous IP raises a
     Tcl error instead of building with stock Xilinx values. Optional ``extra``
     contributes additional ``CONFIG.<key> <value>`` lines for fields the
-    donor profile exposed (class code, MPS, MSI-X, LinkCap, AER, ARI,
-    cpl-timeout, DSN — see ``DonorPCIeIPConfig``).
+    donor profile exposed (class code, MPS, MSI-X, LinkCap, ARI,
+    cpl-timeout, DSN — see ``DonorPCIeIPConfig``). ``CONFIG.AER_Enabled false``
+    is always written after them (see ``HARD_AER_DISABLED_LINE``).
 
-    Identity, ``CONFIG.Bar*``, ``CONFIG.MSIx_*`` and ``CONFIG.Cpl_Timeout_*``
-    are mandatory: a setter failure raises, and after every write their
-    effective values are read back with ``get_property`` so an ignored or
-    later-reverted value also raises. Other fields only warn when the core
+    Identity, ``CONFIG.Bar*``, ``CONFIG.MSIx_*``, ``CONFIG.Cpl_Timeout_*`` and
+    ``CONFIG.AER_Enabled`` are mandatory: a setter failure raises, and after
+    every write their effective values are read back with ``get_property`` so
+    an ignored or later-reverted value also raises. Other fields only warn when the core
     does not expose them.
 
     A source-bound qualified requester policy may establish the donor's final
@@ -289,6 +305,7 @@ def generate_pcie_ip_override_tcl(
         f"CONFIG.Revision_ID {donor.revision_id:02X}",
     ]
     extra_lines = _format_extra_config_lines(extra) if extra is not None else []
+    extra_lines.append(HARD_AER_DISABLED_LINE)
 
     # Apply each property individually under catch rather than one atomic
     # set_property -dict: the CONFIG.* names a core exposes vary by IP version
@@ -514,6 +531,7 @@ def _is_mandatory_key(key: str) -> bool:
         # rejected or ignored write is a fidelity failure, not a version skew.
         or key.startswith("CONFIG.Cpl_Timeout_")
         or key == "CONFIG.Extended_Tag_Field"
+        or key == "CONFIG.AER_Enabled"
     )
 
 
@@ -799,9 +817,6 @@ def _format_extra_config_lines(extra: "DonorPCIeIPConfig") -> list[str]:
             out.append(f"CONFIG.MSIx_PBA_BIR {pba_bir}")
             out.append(f"CONFIG.MSIx_PBA_Offset {extra.msix_pba_offset}")
 
-    if extra.aer_enabled is not None:
-        out.append(f"CONFIG.AER_Enabled {_tcl_bool(extra.aer_enabled)}")
-
     if extra.ari_forwarding_supported is not None:
         out.append(
             f"CONFIG.ARI_Forwarding_Supported {_tcl_bool(extra.ari_forwarding_supported)}"
@@ -1021,7 +1036,6 @@ def donor_pcie_ip_config_from_result(result: dict) -> "DonorPCIeIPConfig":
     # ``link_speed_code`` would reject Gen3 (3) and silently mis-emit Gen4 (4).
     link_speed = _coerce_int(template_context.get("pcie_max_link_speed"))
     link_width = _coerce_int(template_context.get("pcie_max_link_width"))
-    aer_enabled = _coerce_bool(device_config.get("supports_aer"))
     ari_forwarding_supported = _coerce_bool(device_config.get("ari_capable"))
 
     cpl_ranges = device_config.get("cpl_timeout_ranges")
@@ -1092,7 +1106,6 @@ def donor_pcie_ip_config_from_result(result: dict) -> "DonorPCIeIPConfig":
         msix_table_offset=msix_table_offset,
         msix_pba_bir=msix_pba_bir,
         msix_pba_offset=msix_pba_offset,
-        aer_enabled=aer_enabled,
         ari_forwarding_supported=ari_forwarding_supported,
         cpl_timeout_ranges=cpl_ranges,
         cpl_timeout_disable_supported=cpl_disable,
