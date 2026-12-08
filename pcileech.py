@@ -219,10 +219,19 @@ def is_package_available(package_name):
 def install_requirements(requirements_file):
     """Install requirements using pip."""
     print(f"\nInstalling requirements from {requirements_file}...")
+    venv_setup = (
+        "  python3 -m venv ~/.pcileech-venv\n"
+        "  ~/.pcileech-venv/bin/python3 -m pip install 'pcileechfwgenerator[tui]'\n"
+        "  sudo -E ~/.pcileech-venv/bin/python3 -I -m "
+        "pcileechfwgenerator.pcileech_main --help"
+    )
 
     try:
         # Use current Python interpreter to ensure we install to the right environment
-        cmd = [sys.executable, "-m", "pip", "install", "-r", str(requirements_file)]
+        cmd = [sys.executable]
+        if sys.flags.isolated:
+            cmd.append("-I")
+        cmd.extend(["-m", "pip", "install", "-r", str(requirements_file)])
 
         # Check if we're in a virtual environment
         in_venv = hasattr(sys, "real_prefix") or (
@@ -249,13 +258,7 @@ def install_requirements(requirements_file):
                     input("\nInstall to system Python anyway? [y/N]: ").strip().lower()
                 )
                 if confirm not in ("y", "yes"):
-                    print(
-                        "\nAborted. Recommended setup:\n"
-                        f"  python3 -m venv ~/.pcileech-venv\n"
-                        f"  source ~/.pcileech-venv/bin/activate\n"
-                        f"  pip install -r {requirements_file}\n"
-                        f"  sudo ~/.pcileech-venv/bin/python3 {sys.argv[0]} {' '.join(sys.argv[1:])}"
-                    )
+                    print(f"\nAborted. Recommended setup:\n{venv_setup}")
                     sys.exit(1)
 
             # Try --user flag, but catch externally-managed-environment errors
@@ -277,17 +280,7 @@ def install_requirements(requirements_file):
             if "externally-managed-environment" in result.stderr:
                 print(
                     "\nPython 3.12+ / Debian 12+ detected with PEP 668 protection.\n\n"
-                    "Solution 1 (Recommended): Use a virtual environment\n"
-                    f"  python3 -m venv ~/.pcileech-venv\n"
-                    f"  source ~/.pcileech-venv/bin/activate\n"
-                    f"  pip install -r {requirements_file}\n"
-                    f"  sudo ~/.pcileech-venv/bin/python3 {sys.argv[0]} {' '.join(sys.argv[1:])}\n\n"
-                    "Solution 2: Use pipx\n"
-                    f"  pipx install pcileechfwgenerator[tui]\n"
-                    f"  sudo $(which pcileech) tui\n\n"
-                    "Solution 3: Override (not recommended)\n"
-                    f"  pip install --break-system-packages -r {requirements_file}\n\n"
-                    "See: site/docs/installation-python312.md for detailed instructions"
+                    f"Install in a virtual environment:\n{venv_setup}"
                 )
             else:
                 print(
@@ -591,19 +584,19 @@ Commands:
 
 Examples:
   # Interactive TUI mode
-  sudo python3 pcileech.py tui
+  pcileech-sudo tui
 
   # CLI build mode
-  sudo python3 pcileech.py build --bdf 0000:03:00.0 --board pcileech_35t325_x1
+  pcileech-sudo build --bdf 0000:03:00.0 --board pcileech_35t325_x1
 
   # Check VFIO configuration
-  sudo python3 pcileech.py check --device 0000:03:00.0
+  pcileech-sudo check --device 0000:03:00.0
 
   # Flash firmware
-  sudo python3 pcileech.py flash firmware.bin
+  pcileech-sudo flash firmware.bin
 
   # Generate donor template
-  sudo python3 pcileech.py donor-template --save-to my_device.json
+  pcileech-sudo donor-template --save-to my_device.json
 
 Environment Variables:
   PCILEECH_AUTO_INSTALL=1      Automatically install missing dependencies
@@ -1053,7 +1046,7 @@ def main():
     ):
         log_error_safe(
             logger,
-            "Run 'sudo python3 pcileech.py check' to validate VFIO setup.",
+            "Run 'pcileech-sudo check' to validate VFIO setup.",
             prefix="MAIN",
         )
         return 1

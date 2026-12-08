@@ -76,7 +76,8 @@ def validate_build_configuration(config: BuildConfiguration) -> None:
 def build_command(bdf: str, config: BuildConfiguration) -> list[str]:
     """Return argv for the complete host → templating → Vivado pipeline."""
     validate_build_configuration(config)
-    command = [sys.executable, "-m", "pcileechfwgenerator.pcileech_main"]
+    # Keep imports isolated and stream build progress with unbuffered output.
+    command = [sys.executable, "-I", "-u", "-m", "pcileechfwgenerator.pcileech_main"]
     if config.debug_mode:
         command.append("--verbose")
     elif not config.enable_logging:

@@ -1,108 +1,62 @@
-#!/usr/bin/env python3
-"""
-Unit tests for pcileech_main.py entry point delegation.
+"""Check the installed launcher and its bundled orchestrator."""
 
-Verifies that all console script entry points correctly delegate to
-pcileech.py main() for the unified 3-stage flow orchestration.
-"""
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from pcileechfwgenerator import pcileech_main
 
 
-def test_pcileech_main_delegates_to_pcileech_py():
-    """Test that pcileech_main.main() delegates to pcileech.py main()."""
-    from src import pcileech_main
-    
-    with patch("pcileech.main") as mock_pcileech_main:
-        mock_pcileech_main.return_value = 0
-        
-        result = pcileech_main.main()
-        
-        assert result == 0
-        mock_pcileech_main.assert_called_once()
+@pytest.mark.parametrize(("value", "exit_code"), [(0, 0), (1, 1), (None, 0), (42, 42)])
+def test_main_delegates_and_preserves_exit_code(monkeypatch, value, exit_code):
+    orchestrator_main = Mock(return_value=value)
+    monkeypatch.setattr(
+        pcileech_main,
+        "_load_orchestrator",
+        lambda: SimpleNamespace(main=orchestrator_main),
+    )
+
+    assert pcileech_main.main() == exit_code
+    orchestrator_main.assert_called_once_with()
 
 
-def test_pcileech_main_returns_exit_code():
-    """Test that pcileech_main properly converts return values to int."""
-    from src import pcileech_main
-    
-    test_cases = [
-        (0, 0),
-        (1, 1),
-        (None, 0),  # None should convert to 0
-        (42, 42),
-    ]
-    
-    for return_val, expected in test_cases:
-        with patch("pcileech.main", return_value=return_val):
-            result = pcileech_main.main()
-            assert result == expected, f"Failed for return_val={return_val}"
+def test_main_handles_missing_bundled_orchestrator(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(pcileech_main, "__file__", tmp_path / "src/pcileech_main.py")
+    monkeypatch.setattr(
+        pcileech_main,
+        "_load_orchestrator",
+        pcileech_main._load_orchestrator.__wrapped__,
+    )
+
+    assert pcileech_main.main() == 1
+    assert "The bundled pcileech.py is missing" in capsys.readouterr().err
 
 
-def test_pcileech_main_handles_import_error():
-    """Test that pcileech_main handles missing pcileech.py gracefully."""
-    from src import pcileech_main
-    
-    with patch("pcileech.main", side_effect=ImportError("pcileech not found")):
-        result = pcileech_main.main()
-        
-        assert result == 1
-
-
-def test_pcileech_main_adds_paths_to_sys_path():
-    """Test that pcileech_main correctly adds project paths to sys.path."""
-    from src import pcileech_main
-    
-    # Clear any existing paths
+def test_load_orchestrator_uses_bundled_file(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    unrelated_module = ModuleType("pcileech")
+    monkeypatch.setitem(sys.modules, "pcileech", unrelated_module)
     original_path = sys.path.copy()
-    
-    try:
-        with patch("pcileech.main", return_value=0):
-            pcileech_main.main()
-            
-            # Verify project root and src dir were added
-            # We can't check exact paths due to test environment, but we can verify
-            # the function runs without error
-            assert True  # If we got here, path setup worked
-    finally:
-        # Restore original path
-        sys.path = original_path
+
+    orchestrator = pcileech_main._load_orchestrator.__wrapped__()
+
+    bundled_file = Path(pcileech_main.__file__).resolve().parent.parent / "pcileech.py"
+    assert Path(orchestrator.__file__).samefile(bundled_file)
+    assert sys.modules["pcileech"] is unrelated_module
+    assert sys.path == original_path
 
 
-def test_pcileech_main_does_not_call_build_py():
-    """Verify pcileech_main DOES NOT delegate to src/build.py (legacy path)."""
-    from src import pcileech_main
-    
-    # This test ensures we don't regress to the old behavior
-    # We just verify that pcileech.main is called, not build.py
-    with patch("pcileech.main", return_value=0) as mock_pcileech:
-        exit_code = pcileech_main.main()
-        
-        # Verify pcileech.py is called (not build.py)
-        mock_pcileech.assert_called_once()
-        assert exit_code == 0
+def test_load_orchestrator_rejects_symlink(monkeypatch, tmp_path):
+    checkout = tmp_path / "checkout"
+    package = checkout / "src"
+    package.mkdir(parents=True)
+    sibling = tmp_path / "other.py"
+    sibling.touch()
+    (checkout / "pcileech.py").symlink_to(sibling)
+    monkeypatch.setattr(pcileech_main, "__file__", package / "pcileech_main.py")
 
-
-class TestPCILeechMainIntegration:
-    """Integration tests for pcileech_main entry point."""
-    
-    def test_main_can_import_and_run(self):
-        """Smoke test: verify pcileech_main can be imported and run."""
-        from src import pcileech_main
-        
-        # Verify the module has the main function
-        assert hasattr(pcileech_main, "main")
-        assert callable(pcileech_main.main)
-    
-    def test_console_script_entry_point_format(self):
-        """Verify the entry point follows the correct format."""
-        # This would be called by setuptools as: module:function
-        from src import pcileech_main
-        
-        # Verify the function signature matches what setuptools expects
-        import inspect
-        sig = inspect.signature(pcileech_main.main)
-        
-        # Should return int
-        assert sig.return_annotation == int or sig.return_annotation == "int"
+    with pytest.raises(ImportError, match="is a symlink"):
+        pcileech_main._load_orchestrator.__wrapped__()

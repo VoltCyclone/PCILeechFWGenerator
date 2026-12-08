@@ -4,7 +4,6 @@ import os
 import re
 import shutil
 import subprocess  # nosec B404 - argv-only git call below
-from importlib.util import find_spec
 from pathlib import Path
 
 # Everything the Containerfile COPYs from the build context. A directory
@@ -53,11 +52,9 @@ def find_container_build_context() -> Path | None:
             return None
         return override if _is_build_context(override) else None
 
-    entry_point = find_spec("pcileech")
-    if entry_point is not None and entry_point.origin:
-        checkout = Path(entry_point.origin).resolve().parent
-        if _is_build_context(checkout):
-            return checkout
+    checkout = Path(__file__).resolve().parents[2]
+    if _is_build_context(checkout):
+        return checkout
 
     cwd = Path.cwd()
     return cwd if _is_build_context(cwd) else None
