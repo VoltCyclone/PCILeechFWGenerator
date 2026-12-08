@@ -176,6 +176,30 @@ class VivadoIntegrationError(PCILeechBuildError):
     """Raised when Vivado integration fails."""
 
 
+class BuildPublishError(VivadoIntegrationError):
+    """Vivado exited cleanly, but post-build verification refused the result.
+
+    ``reason`` is the verification script's own message, for example
+    "Build input digest mismatch: ip/pcie_7x_0.xci". ``bitstreams`` lists any
+    image Vivado left in ``output/``. No ``build_result.json`` was written, so
+    those images are unqualified and are listed only so they can be inspected.
+    """
+
+    def __init__(
+        self,
+        reason: str,
+        *,
+        returncode: Optional[int] = None,
+        bitstreams: tuple = (),
+    ):
+        super().__init__(
+            safe_format("Post-build verification failed: {reason}", reason=reason)
+        )
+        self.reason = reason
+        self.returncode = returncode
+        self.bitstreams = tuple(bitstreams)
+
+
 
 class ValidationError(PCILeechError):
     """Raised when validation fails."""
@@ -343,6 +367,7 @@ __all__ = [
     "MSIXPreloadError",
     "FileOperationError",
     "VivadoIntegrationError",
+    "BuildPublishError",
     "ValidationError",
     "ContextError",
     "PCILeechGenerationError",

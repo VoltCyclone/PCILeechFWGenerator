@@ -1,9 +1,9 @@
 """Build records distinguish live IP readback from planned post-startup state."""
 
 import json
-import subprocess
 
 import pytest
+from pcileechfwgenerator.exceptions import BuildPublishError
 from pcileechfwgenerator.vivado_handling.build_evidence import (
     record_build_success,
     write_build_manifest,
@@ -84,7 +84,7 @@ def test_publication_refuses_unqualified_transform_or_false_runtime_claim(
     tmp_path, values
 ):
     script = fixture(tmp_path, **values)
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises(BuildPublishError):
         record_build_success(script)
     assert not (tmp_path / "output" / "build_result.json").exists()
 

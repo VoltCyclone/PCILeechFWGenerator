@@ -9,6 +9,7 @@ from pcileechfwgenerator.device_clone.requester_tracking import (
     RequesterTrackingPlan,
     RequesterTrackingPolicy,
 )
+from pcileechfwgenerator.exceptions import BuildPublishError
 from pcileechfwgenerator.vivado_handling.requester_plan import (
     render_requester_plan_tcl,
     stage_requester_plan,
@@ -335,7 +336,7 @@ def test_published_build_requires_this_runs_resolved_requester_plan(tmp_path, re
         assert record["requester"]["drp_startup_verified"] is False
         assert len(record["requester"]["resolved_sha256"]) == 64
     else:
-        with pytest.raises(subprocess.CalledProcessError):
+        with pytest.raises(BuildPublishError, match="requester_plan_resolved"):
             record_build_success(script)
         assert not (tmp_path / "output" / "build_result.json").exists()
 
