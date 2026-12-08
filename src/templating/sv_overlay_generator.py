@@ -108,6 +108,9 @@ class SVOverlayGenerator:
                     context_with_header, config_space_coe=config_space_coe
                 )
                 overlays["pcileech_cfgspace_writemask.coe"] = writemask_coe
+                # Same final image as the writemask, so every RW1C bit is
+                # also writable. Replaces the board's all-zero default.
+                overlays.update(self._generate_rw1c_mask_sv(config_space_coe))
 
             # Generate device-specific BAR implementation if BAR models available
             overlays.update(self._generate_bar_implementations(context_with_header))
@@ -392,6 +395,23 @@ class SVOverlayGenerator:
                 prefix=self.prefix,
             )
             raise TemplateRenderError(error_msg) from e
+
+    def _generate_rw1c_mask_sv(self, config_space_coe: str) -> Dict[str, str]:
+        """Render the RW1C mask module from the final cfgspace image."""
+        from pcileechfwgenerator.device_clone.writemask_generator import (
+            RW1C_MASK_SV,
+            WritemaskGenerator,
+        )
+
+        writemask_gen = WritemaskGenerator()
+        try:
+            dword_map = writemask_gen.parse_cfg_space(config_space_coe)
+            content = writemask_gen.render_rw1c_mask_sv(dword_map, self.renderer)
+        except Exception as e:
+            error_msg = safe_format("RW1C mask generation failed: {error}", error=e)
+            log_error_safe(self.logger, error_msg, prefix=self.prefix)
+            raise TemplateRenderError(error_msg) from e
+        return {RW1C_MASK_SV: content}
 
     # Backward compatibility aliases for existing code
 

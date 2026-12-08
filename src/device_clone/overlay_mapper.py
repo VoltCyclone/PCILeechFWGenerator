@@ -17,6 +17,10 @@ from enum import IntEnum
 from typing import Any, Dict, List, Optional, Tuple
 
 from pcileechfwgenerator.device_clone.bar_size_converter import BarSizeConverter
+from pcileechfwgenerator.device_clone.writemask_constants import (
+    AER_COR_STATUS_RW1C_MASK,
+    AER_UNCOR_STATUS_RW1C_MASK,
+)
 from pcileechfwgenerator.pci_capability.constants import AER_CAPABILITY_VALUES as _AER
 from pcileechfwgenerator.string_utils import log_debug_safe, safe_format
 
@@ -136,6 +140,15 @@ class PCIeRegisterDefinitions:
                 mask |= 1 << bit
         return mask
 
+    @classmethod
+    def get_status_rw1c_mask(cls) -> int:
+        """Status register RW1C bits; matches TYPE0_STATUS_RW1C_MASK >> 16."""
+        mask = 0
+        for bit, (_, _, rw1c) in cls.STATUS_REGISTER_BITS.items():
+            if rw1c:
+                mask |= 1 << bit
+        return mask
+
     # Power Management Capability Registers
     PM_CAPABILITY_REGISTERS = { #pragma: no cover
         0x00: OverlayEntry(
@@ -230,7 +243,10 @@ class PCIeRegisterDefinitions:
     AER_CAPABILITY_REGISTERS = { #pragma: no cover
         0x00: OverlayEntry(0x00, 0x00000000, "AER Cap Header", RegisterType.READ_ONLY),
         0x04: OverlayEntry(
-            0x04, 0xFFFFFFFF, "Uncorrectable Error Status", RegisterType.RW1C
+            0x04,
+            AER_UNCOR_STATUS_RW1C_MASK,
+            "Uncorrectable Error Status",
+            RegisterType.RW1C,
         ),
         # Masks and capability/control values aligned with AER_CAPABILITY_VALUES
         0x08: OverlayEntry(
@@ -246,7 +262,10 @@ class PCIeRegisterDefinitions:
             RegisterType.READ_WRITE,
         ),
         0x10: OverlayEntry(
-            0x10, 0xFFFFFFFF, "Correctable Error Status", RegisterType.RW1C
+            0x10,
+            AER_COR_STATUS_RW1C_MASK,
+            "Correctable Error Status",
+            RegisterType.RW1C,
         ),
         0x14: OverlayEntry(
             0x14,

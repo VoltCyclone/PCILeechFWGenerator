@@ -37,7 +37,10 @@ from pcileechfwgenerator.device_clone.pcileech_context import (
     PCILeechContextBuilder,
     VFIODeviceManager,
 )
-from pcileechfwgenerator.device_clone.writemask_generator import WritemaskGenerator
+from pcileechfwgenerator.device_clone.writemask_generator import (
+    RW1C_MASK_SV,
+    WritemaskGenerator,
+)
 from pcileechfwgenerator.error_utils import extract_root_cause
 from pcileechfwgenerator.exceptions import (
     PCILeechGenerationError,
@@ -817,6 +820,7 @@ class PCILeechGenerator:
 
         # Writemask requires config space COE to be saved to disk first
         components["writemask_coe"] = self._generate_writemask_coe(template_context)
+        components["rw1c_mask_sv"] = self._generate_rw1c_mask_sv()
 
         return components
 
@@ -1220,6 +1224,24 @@ class PCILeechGenerator:
             )
             return None
 
+    def _generate_rw1c_mask_sv(self) -> Optional[str]:
+        """Render the RW1C mask from the cfgspace COE the writemask used."""
+        cfg_space_coe = self.config.output_dir / "src" / "pcileech_cfgspace.coe"
+        if not cfg_space_coe.exists():
+            return None
+        try:
+            writemask_gen = WritemaskGenerator()
+            return writemask_gen.render_rw1c_mask_sv(
+                writemask_gen.read_cfg_space(cfg_space_coe)
+            )
+        except Exception as e:
+            log_warning_safe(
+                self.logger,
+                safe_format("Failed to generate RW1C mask: {error}", error=str(e)),
+                prefix="WRMASK",
+            )
+            return None
+
     def _generate_config_space_hex(self, template_context: Dict[str, Any]) -> str:
         """Generate configuration space hex file for FPGA initialization."""
         log_info_safe(
@@ -1579,6 +1601,18 @@ class PCILeechGenerator:
                         "Saved writemask COE to {path}",
                         path=str(writemask_file),
                     ),
+                    prefix="WRMASK",
+                )
+
+            rw1c_sv = firmware_components.get("rw1c_mask_sv")
+            modules = generation_result.get("systemverilog_modules") or {}
+            # The overlay module is authoritative; the component is a fallback.
+            if rw1c_sv and RW1C_MASK_SV not in modules:
+                rw1c_file = sv_dir / RW1C_MASK_SV
+                rw1c_file.write_text(rw1c_sv)
+                log_info_safe(
+                    self.logger,
+                    safe_format("Saved RW1C mask to {path}", path=str(rw1c_file)),
                     prefix="WRMASK",
                 )
 

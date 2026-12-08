@@ -1,8 +1,6 @@
-"""Writemask: the cloned extended region (0x100-0xFFF) must be read-only (#681).
-
-The shadow BRAM write path is plain masked read/write with no RW1C hardware,
-so any writable extended bit would latch a write-1-to-clear instead of
-clearing it.
+"""Writemask: the cloned extended region (0x100-0xFFF) is read-only (#681)
+except the AER RW1C status bits, which the shadow RW1C mask clears on a TLP
+write-1 (RAM-129). Any other writable extended bit would latch plain RW.
 """
 
 from pathlib import Path
@@ -21,10 +19,15 @@ def _generate_writemask_from_donor(donor_hex: str, tmp_path: Path) -> str:
     return wm.read_text(encoding="utf-8")
 
 
-def test_cloned_extended_region_is_read_only(tmp_path):
+def test_cloned_extended_region_is_read_only_except_aer_rw1c(tmp_path):
     wm = _generate_writemask_from_donor(_i350_donor_hex(), tmp_path)
     dwords = _parse_coe_dwords(wm)
-    assert all(dwords[i] == 0 for i in range(0x100 // 4, 0x1000 // 4))
+    generator = WritemaskGenerator()
+    rw1c = generator.build_rw1c_mask(
+        generator.read_cfg_space(tmp_path / "cfgspace.coe")
+    )
+    assert any(rw1c[0x100 // 4 :])
+    assert dwords[0x100 // 4 :] == rw1c[0x100 // 4 :]
 
 
 def test_standard_region_still_has_writable_bits(tmp_path):
