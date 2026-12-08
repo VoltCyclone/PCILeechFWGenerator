@@ -7,11 +7,25 @@ from conventional-commit messages by git-cliff.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.23.2] - 2026-12-08
+
+### Bug Fixes
+
+- Vivado 2026 MSI-X BIR on 64-bit BARs and license lookup under sudo ([#731](https://github.com/voltcyclone/PCILeechFWGenerator/pull/731)) (a56789d)
+
+### Other
+
+- Update README.md (10212a1)
+
 ## [0.23.1] - 2026-12-07
 
 ### Bug Fixes
 
 - Give up on a success report after 2 seconds ([#724](https://github.com/voltcyclone/PCILeechFWGenerator/pull/724)) (4c65464)
+
+### Documentation
+
+- Release v0.23.1 *(changelog)* (c166419)
 
 ## [0.23.0] - 2026-12-06
 
