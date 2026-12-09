@@ -49,10 +49,12 @@ class BoardDiscovery:
             "fpga_part": "xc7a75tfgg484-2",
             "max_lanes": 1,
         },
+        # ZDMA is an Artix-7 100T (FGG484-1), not UltraScale+: the alias
+        # resolves exactly like pcileech_100t484_x4.
         "100t": {
-            "dir": "ZDMA",
-            "fpga_part": "xczu3eg-sbva484-1-e",
-            "max_lanes": 1,
+            "dir": "ZDMA/100T",
+            "fpga_part": "xc7a100tfgg484-1",
+            "max_lanes": 4,
         },
         # Modern board names
         "pcileech_enigma_x1": {
@@ -478,9 +480,9 @@ class BoardDiscovery:
         """Format board name for display."""
         # Special cases
         special_names = {
-            "35t": "35T Legacy Board",
-            "75t": "75T Legacy Board",
-            "100t": "100T Legacy Board",
+            "35t": "Legacy alias: PCIeSquirrel 35T",
+            "75t": "Legacy alias: EnigmaX1 75T",
+            "100t": "Legacy alias: ZDMA 100T x4",
             "pcileech_75t484_x1": "CaptainDMA 75T",
             "pcileech_35t484_x1": "CaptainDMA 35T x1",
             "pcileech_35t325_x4": "CaptainDMA 35T x4",

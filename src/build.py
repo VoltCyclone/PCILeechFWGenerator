@@ -410,7 +410,7 @@ class BuildConfiguration:
     donor_template: Optional[str] = None
     vivado_path: Optional[str] = None
     vivado_jobs: int = 4
-    vivado_timeout: int = 3600
+    vivado_timeout: Optional[int] = None
     enable_error_injection: bool = False
     # Opt-out: serve generic writable RAM when the served BAR has no model.
     writable_bar_fallback: bool = False
@@ -982,7 +982,7 @@ class ConfigurationManager:
             donor_template=getattr(args, "donor_template", None),
             vivado_path=getattr(args, "vivado_path", None),
             vivado_jobs=getattr(args, "vivado_jobs", 4),
-            vivado_timeout=getattr(args, "vivado_timeout", 3600),
+            vivado_timeout=getattr(args, "vivado_timeout", None),
             enable_error_injection=getattr(args, "enable_error_injection", False),
             writable_bar_fallback=getattr(args, "writable_bar_fallback", False),
             strict_bar_fidelity=getattr(args, "strict_bar_fidelity", False),
@@ -1657,6 +1657,7 @@ class FirmwareBuilder:
                 self._device_config.__dict__ if self._device_config else None
             ),
             vivado_jobs=self.config.vivado_jobs,
+            vivado_timeout=self.config.vivado_timeout,
         )
 
         runner.run()
@@ -2738,10 +2739,10 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--vivado-timeout",
         type=int,
-        default=3600,
+        default=None,
         choices=range(60, 86401),
         metavar="SECONDS",
-        help="Timeout for Vivado operations in seconds (60-86400, default: 3600)",
+        help="Stop Vivado after this many seconds (60-86400, default: no limit)",
     )
 
     # MMIO Learning Arguments
@@ -3113,7 +3114,7 @@ def _build_reproduction_command(args: argparse.Namespace) -> str:
         _add("--vivado-path", getattr(args, "vivado_path"))
     if getattr(args, "vivado_jobs", None) not in (None, 4):
         _add("--vivado-jobs", getattr(args, "vivado_jobs"))
-    if getattr(args, "vivado_timeout", None) not in (None, 3600):
+    if getattr(args, "vivado_timeout", None) is not None:
         _add("--vivado-timeout", getattr(args, "vivado_timeout"))
     if not getattr(args, "preload_msix", True):
         parts.append("--no-preload-msix")

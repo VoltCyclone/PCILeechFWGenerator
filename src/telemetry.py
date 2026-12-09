@@ -35,11 +35,11 @@ import threading
 import traceback
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Optional, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Callable, Optional
 from uuid import uuid4
 
 from .log_config import get_logger
-from .string_utils import log_info_safe, log_warning_safe, safe_format
+from .string_utils import log_debug_safe, safe_format
 
 if TYPE_CHECKING:
     from .vivado_handling.vivado_diagnostics import VivadoDiagnostics
@@ -1112,7 +1112,7 @@ def report_exception(exc: BaseException) -> Optional[str]:
         report_id, failure = _submit(lambda: build_report(exc))
         if report_id:
             _log_quietly(
-                log_info_safe,
+                log_debug_safe,
                 safe_format(
                     "Error report sent. Quote this ID when asking for help: {id}",
                     id=report_id,
@@ -1120,7 +1120,7 @@ def report_exception(exc: BaseException) -> Optional[str]:
             )
         elif failure:
             _log_quietly(
-                log_warning_safe,
+                log_debug_safe,
                 safe_format("Could not send error report ({kind})", kind=failure),
             )
         return report_id
@@ -1128,7 +1128,7 @@ def report_exception(exc: BaseException) -> Optional[str]:
         return None
     except Exception as error:  # noqa: BLE001 - must never mask the real error
         _log_quietly(
-            log_warning_safe,
+            log_debug_safe,
             safe_format(
                 "Could not send error report ({kind})", kind=type(error).__name__
             ),

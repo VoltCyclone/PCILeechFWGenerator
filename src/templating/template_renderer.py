@@ -34,6 +34,7 @@ try:
         TemplateError,
         TemplateNotFound,
         TemplateRuntimeError,
+        TemplateSyntaxError,
         Undefined,
         nodes,
     )
@@ -546,9 +547,16 @@ class TemplateRenderer:
             return template.render(**compatible)
 
         except TemplateError as e:
+            location = template_name
+            # Jinja drops the location from str() once it has rewritten the
+            # traceback, so a syntax error would otherwise not say where it is.
+            if isinstance(e, TemplateSyntaxError) and e.lineno:
+                location = safe_format(
+                    "{name}:{line}", name=e.name or template_name, line=e.lineno
+                )
             error_msg = safe_format(
                 "Failed to render template '{template_name}': {error}",
-                template_name=template_name,
+                template_name=location,
                 error=e,
             )
             raise TemplateRenderError(error_msg) from e

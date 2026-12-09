@@ -2,6 +2,7 @@
 
 import io
 import json
+import logging
 import re
 import stat
 from pathlib import Path
@@ -510,9 +511,17 @@ class TestReviewRegressions:
             raise RuntimeError("handler broke")
 
         monkeypatch.setattr(telemetry, "_send", explode)
-        monkeypatch.setattr(telemetry, "log_warning_safe", explode)
-        monkeypatch.setattr(telemetry, "log_info_safe", explode)
+        monkeypatch.setattr(telemetry, "log_debug_safe", explode)
         assert telemetry.report_exception(_raise_from_donor_path(tmp_path)) is None
+
+    @pytest.mark.parametrize("outcome", [("abc123", ""), (None, "timeout")])
+    def test_report_outcome_is_not_shown_to_users(
+        self, monkeypatch, tmp_path, caplog, outcome
+    ):
+        monkeypatch.setattr(telemetry, "_submit", lambda *_a, **_k: outcome)
+        with caplog.at_level(logging.INFO):
+            telemetry.report_exception(_raise_from_donor_path(tmp_path))
+        assert "report" not in caplog.text.lower()
 
 
 class TestCliWiring:
@@ -725,8 +734,9 @@ def test_tui_opt_out_propagates_to_build_environment(monkeypatch):
     import os
     import platform
 
-    import pcileech
     from pcileechfwgenerator.tui import main as tui_main
+
+    import pcileech
 
     class StubApp:
         def run(self):

@@ -7,28 +7,76 @@ with robust validation.
 
 import math
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from ...log_config import get_logger
+from ...string_utils import log_warning_safe
 from ...utils.validation_constants import KNOWN_DEVICE_TYPES
 
-# Define valid board types for validation
-VALID_BOARD_TYPES = [
-    "pcileech_75t484_x1",
-    "pcileech_35t484_x1",
-    "pcileech_100t484_x1",
-    "pcileech_100t484_m2",
-    "pcileech_100t484_x4",
-    "pcileech_35t325_x4",
-    "pcileech_35t325_x1",
-    "pcileech_gbox",
-    "pcileech_netv2_35t",
-    "pcileech_netv2_100t",
-    "pcileech_screamer_m2",
-    "pcileech_ac701",
-    "default",
-]
+logger = get_logger(__name__)
+
+# Sentinel board value meaning "no board picked yet"; the build refuses it.
+DEFAULT_BOARD_TYPE = "default"
+
+_board_choices_cache: Optional[List[Tuple[str, str]]] = None
+
+
+def _discover_board_choices() -> List[Tuple[str, str]]:
+    """Return ``(board_name, display_name)`` for every board the CLI offers.
+
+    Uses the same board discovery as the CLI ``--board`` choices. If the
+    voltcyclone-fpga submodule is missing or discovery fails, fall back to
+    the static board table so the TUI still imports and saved profiles still
+    validate; the build itself reports the missing submodule.
+    """
+    from ...file_management.board_discovery import (
+        BoardDiscovery,
+        discover_all_boards,
+    )
+
+    try:
+        boards = discover_all_boards()
+    except Exception as exc:
+        log_warning_safe(
+            logger,
+            "Board discovery failed, using the built-in board list: {error}",
+            error=str(exc),
+            prefix="TUI",
+        )
+        boards = {}
+
+    if not boards:
+        boards = {name: dict(cfg) for name, cfg in BoardDiscovery.BOARD_CONFIGS.items()}
+
+    # Recommended boards first, then alphabetical by product name.
+    display_info = sorted(
+        BoardDiscovery.get_board_display_info(boards),
+        key=lambda item: (
+            not item[1]["is_recommended"],
+            item[1]["display_name"].lower(),
+        ),
+    )
+    return [(name, info["display_name"]) for name, info in display_info]
+
+
+def get_board_choices(refresh: bool = False) -> List[Tuple[str, str]]:
+    """Boards the TUI can pick, as ``(board_name, display_name)`` pairs."""
+    global _board_choices_cache
+    if refresh or _board_choices_cache is None:
+        _board_choices_cache = _discover_board_choices()
+    return list(_board_choices_cache)
+
+
+def get_valid_board_types(refresh: bool = False) -> List[str]:
+    """Board names BuildConfiguration accepts, plus the ``default`` sentinel."""
+    return [name for name, _ in get_board_choices(refresh)] + [DEFAULT_BOARD_TYPE]
+
+
+# Snapshot kept for callers that import the list directly. Validation reads
+# get_valid_board_types() so it follows the discovered boards.
+VALID_BOARD_TYPES = get_valid_board_types()
 
 # Define valid device types
 VALID_DEVICE_TYPES = KNOWN_DEVICE_TYPES
@@ -190,9 +238,10 @@ class BuildConfiguration(BaseModel):
     @classmethod
     def validate_board_type(cls, v):
         """Validate that the board type is supported."""
-        if v not in VALID_BOARD_TYPES:
+        valid = get_valid_board_types()
+        if v not in valid:
             raise ValueError(
-                f'Invalid board type: {v}. Valid types are: {", ".join(VALID_BOARD_TYPES)}'
+                f'Invalid board type: {v}. Valid types are: {", ".join(valid)}'
             )
         return v
 

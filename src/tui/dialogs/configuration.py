@@ -3,9 +3,10 @@ from typing import Any, Dict
 
 from textual.app import ComposeResult
 from textual.containers import Container, Horizontal, VerticalScroll
-from textual.widgets import Button, Checkbox, Input, Static
+from textual.widgets import Button, Checkbox, Input, Select, Static
 
 from ..core.build_contract import UNSUPPORTED_SETTINGS
+from ..models.configuration import DEFAULT_BOARD_TYPE, get_board_choices
 from .base import BaseDialog
 
 # Field names whose values are dict/list (rendered as JSON in an Input).
@@ -13,8 +14,30 @@ from .base import BaseDialog
 JSON_FIELDS = ("custom_parameters", "feature_flags", "compatibility_overrides")
 
 
+# Field rendered as a board picker (product names) instead of free text.
+BOARD_FIELD = "board_type"
+
+
 def _widget_id(key: str) -> str:
     return f"config-{key}"
+
+
+def board_select_options(current: Any) -> list[tuple[str, str]]:
+    """Picker options as ``(label, board_name)``, labelled by product name.
+
+    A saved board that discovery no longer offers stays selectable so opening
+    the dialog never silently changes it.
+    """
+    options = [(f"{display} ({name})", name) for name, display in get_board_choices()]
+    known = {name for _, name in options}
+    if (
+        isinstance(current, str)
+        and current
+        and current != DEFAULT_BOARD_TYPE
+        and current not in known
+    ):
+        options.append((current, current))
+    return options
 
 
 class ConfigurationDialog(BaseDialog[dict | None]):
@@ -47,7 +70,19 @@ class ConfigurationDialog(BaseDialog[dict | None]):
                             f"keep {UNSUPPORTED_SETTINGS[key]!r})"
                         )
                     yield Static(label)
-                    if isinstance(value, bool):
+                    if key == BOARD_FIELD:
+                        options = board_select_options(value)
+                        selectable = {board for _, board in options}
+                        kwargs: Dict[str, Any] = {}
+                        if value in selectable:
+                            kwargs["value"] = value
+                        yield Select(
+                            options,
+                            prompt="Select a board",
+                            id=_widget_id(key),
+                            **kwargs,
+                        )
+                    elif isinstance(value, bool):
                         yield Checkbox(value=value, id=_widget_id(key))
                     elif key in JSON_FIELDS or isinstance(value, (dict, list)):
                         yield Input(
@@ -76,6 +111,9 @@ class ConfigurationDialog(BaseDialog[dict | None]):
 
         Raises ValueError on parse failure; the caller surfaces it.
         """
+        if key == BOARD_FIELD:
+            # A blank Select yields a non-string sentinel: keep "no board".
+            return raw if isinstance(raw, str) and raw else DEFAULT_BOARD_TYPE
         if isinstance(original, bool):
             return bool(raw)
         if key in JSON_FIELDS or isinstance(original, (dict, list)):
