@@ -33,8 +33,10 @@ from ..utils.file_manifest import FileManifestTracker
 from .build_evidence import build_quality_tcl, write_build_manifest
 from .ip_build_contract import (
     CAPTURE_PCIE_CONTRACT_TCL,
+    REQUIRE_ERR_REPORTING_IF_TCL,
     RESTORE_PCIE_CONTRACT_TCL,
     VERIFY_PCIE_CONTRACT_TCL,
+    hdl_connects_err_reporting,
 )
 from .memory_ip_contract import (
     CAPTURE_MEMORY_CONTRACT_TCL,
@@ -955,6 +957,8 @@ puts "Adding source files..."
         )
         script_content += CAPTURE_MEMORY_CONTRACT_TCL
         script_content += CAPTURE_PCIE_CONTRACT_TCL
+        if hdl_connects_err_reporting(Path(p) for p in build_env["src_files"]):
+            script_content += REQUIRE_ERR_REPORTING_IF_TCL
         link_speed = board_config.get("pcie_link_speed")
         if link_speed is not None:
             if link_speed not in ("2.5_GT/s", "5.0_GT/s"):

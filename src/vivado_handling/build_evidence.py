@@ -163,7 +163,23 @@ close $timing_file
 # The timing summary covers pulse-width/period/skew checks as well as setup/hold.
 # Fail closed if a tool version changes the success wording.
 if {![regexp -line {^All user specified timing constraints are met\.$} $timing_report]} {
-    error "Routed timing summary did not pass all checks, including pulse width"
+    # Name the failing check and clock pair; slack numbers travel separately
+    # (reports/timing_summary.rpt, telemetry) so reports with the same cause
+    # group together.
+    set failed {}
+    foreach {delay check} {max setup min hold} {
+        set path [lindex [get_timing_paths -quiet -delay_type $delay -max_paths 1 -no_report_unconstrained] 0]
+        if {$path eq ""} {continue}
+        set slack [get_property SLACK $path]
+        if {[string is double -strict $slack] && $slack < 0} {
+            lappend failed [format "%s (%s -> %s)" $check \
+                [get_property STARTPOINT_CLOCK $path] [get_property ENDPOINT_CLOCK $path]]
+        }
+    }
+    if {[llength $failed] == 0} {
+        lappend failed "pulse width or another non-path check"
+    }
+    error "Routed timing summary failed: [join $failed {, }]; see reports/timing_summary.rpt"
 }
 @@CDC_GATE@@
 foreach delay {max min} {

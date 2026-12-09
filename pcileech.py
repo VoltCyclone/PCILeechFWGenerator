@@ -2036,12 +2036,9 @@ def handle_flash(args):
                     prefix="FLASH",
                 )
             except FileNotFoundError:
-                log_error_safe(
-                    logger,
-                    "usbloader not found in PATH. "
-                    "Install or use the built-in flasher.",
-                    prefix="FLASH",
-                )
+                from pcileechfwgenerator.cli.flash import usbloader_missing_message
+
+                print(usbloader_missing_message(firmware_path), file=sys.stderr)
                 return 1
 
         return 0

@@ -33,7 +33,9 @@ def main():
     args = p.parse_args()
 
     if shutil.which("usbloader") is None:
-        sys.exit("usbloader not found in PATH. Install it and retry.")
+        from pcileechfwgenerator.cli.flash import usbloader_missing_message
+
+        sys.exit(usbloader_missing_message(pathlib.Path(args.bitfile)))
 
     bit = pathlib.Path(args.bitfile).resolve()
     if not bit.exists():

@@ -13,7 +13,7 @@ QUALIFIED_STARTUP_SOURCE_SHA256 = {
         "6d6810cdfecf75de41538d7c7a3d31bccb84488e8046e03d2a166a1e37751e2a"
     ),
     "pcileech_pcie_a7.sv": (
-        "93a6a950a4162623d904f16bbd4090fc8a59339bbbababb9042a7ebb35ffde40"
+        "8c0658f69e264d27ec94f6dfa36bf8dcd59c595df05ae90fcbba3b1a94293346"
     ),
     "pcileech_100t484_x1_top.sv": (
         "e875a06059400b458c645804f6bbe0cb558c4ab7c1bb60fcbf1390fd800fded5"

@@ -266,3 +266,34 @@ def test_requester_version_gate_says_what_to_install():
     # The found version is interpolated, and the gate classifier still matches.
     assert "Unqualified requester Vivado version [version -short]:" in tcl
     assert "Build with Vivado 2026.1." in tcl
+
+
+
+def test_missing_vivado_binary_reports_the_launch_error(tmp_path):
+    tcl = tmp_path / "build_all.tcl"
+    tcl.write_text("# test input\n")
+    result = vivado_error_reporter.run_vivado_with_error_reporting(
+        tcl, tmp_path, str(tmp_path / "no-such-vivado" / "bin" / "vivado")
+    )
+    assert result.exit_code is None
+    assert result.launch_error == "No such file or directory (vivado)"
+
+
+def test_runner_says_why_vivado_could_not_start(tmp_path, monkeypatch):
+    script = _project(tmp_path)
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    monkeypatch.setattr(
+        vivado_error_reporter,
+        "run_vivado_with_error_reporting",
+        lambda *a, **k: vivado_error_reporter.VivadoRunResult(
+            None, [], [], launch_error="No such file or directory"
+        ),
+    )
+
+    with pytest.raises(vivado_runner.VivadoIntegrationError) as caught:
+        runner.run()
+
+    message = str(caught.value)
+    assert "Vivado could not be started: No such file or directory" in message
+    assert "--vivado-path" in message
+    assert "rc=None" not in message

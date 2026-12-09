@@ -60,6 +60,9 @@ class VivadoDiagnostics:
     jobs: int | None = None
     timing: dict[str, float | int] | None = None
     utilization: dict[str, float | None] | None = None
+    # Critical report_cdc rules and the clock pairs they occur on; set only
+    # when the CDC gate failed.
+    cdc: dict | None = None
 
     def failure_message(self) -> str:
         """Summarize the gate or first tool error in plain text."""
@@ -114,6 +117,64 @@ def _timing_report(
                     pass
                 return None
     return None
+
+
+CDC_RULE = re.compile(r"CDC-[0-9]{1,3}")
+# Clock names come from the board constraints and the IP (net_clk,
+# clk_125mhz_mux_x0y0, "input port clock"); anything else is dropped.
+CDC_CLOCK = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_ .\[\]/-]{0,95}")
+_CDC_SUMMARY_ROW = re.compile(r"^(CDC-[0-9]{1,3})\s+Critical\s+([0-9]+)\s")
+_CDC_DETAIL_ROW = re.compile(r"^\s*[0-9]+\s+(CDC-[0-9]{1,3})\s+Critical\s")
+_CDC_EXCEPTION = re.compile(
+    r"\s(?:False Path|Asynch Clock Groups|Max Delay Datapath Only|Max Delay)\s"
+)
+MAX_CDC_RULES = 20
+MAX_CDC_CLOCK_PAIRS = 10
+
+
+def _cdc_report(path: Path, started_at_ns: int | None) -> dict | None:
+    """Critical CDC rules from ``report_cdc -details``, with their clock pairs.
+
+    Only rule IDs, counts and clock names are kept: the detail rows also name
+    cells, which say nothing the rule and clocks don't and are left out.
+    """
+    rules: dict[str, int] = {}
+    pairs: dict[tuple[str, str], set[str]] = {}
+    # A pair is "excepted" while every critical row on it sits under a timing
+    # exception; one unexcepted row is the likelier real problem.
+    excepted: dict[tuple[str, str], bool] = {}
+    source = destination = None
+    for line in _read_report(path, started_at_ns).splitlines():
+        if summary := _CDC_SUMMARY_ROW.match(line):
+            rules[summary.group(1)] = int(summary.group(2))
+        elif line.startswith("Source Clock:"):
+            source, destination = line.split(":", 1)[1].strip(), None
+        elif line.startswith("Destination Clock:"):
+            destination = line.split(":", 1)[1].strip()
+        elif (detail := _CDC_DETAIL_ROW.match(line)) and source and destination:
+            if CDC_CLOCK.fullmatch(source) and CDC_CLOCK.fullmatch(destination):
+                key = (source, destination)
+                pairs.setdefault(key, set()).add(detail.group(1))
+                excepted[key] = excepted.get(key, True) and bool(
+                    _CDC_EXCEPTION.search(line)
+                )
+    if not rules:
+        return None
+    ranked = sorted(rules.items(), key=lambda item: item[1], reverse=True)
+    return {
+        "rules": dict(ranked[:MAX_CDC_RULES]),
+        "clock_pairs": [
+            {
+                "from": src,
+                "to": dst,
+                "rules": sorted(ids),
+                "excepted": excepted[(src, dst)],
+            }
+            for (src, dst), ids in sorted(
+                pairs.items(), key=lambda item: excepted[item[0]]
+            )[:MAX_CDC_CLOCK_PAIRS]
+        ],
+    }
 
 
 _UTILIZATION_ROWS = {
@@ -251,4 +312,9 @@ def build_vivado_diagnostics(
         jobs=jobs,
         timing=_timing_report(build_dir / "reports" / "timing_summary.rpt", started),
         utilization=_utilization_report(runs, started),
+        cdc=(
+            _cdc_report(build_dir / "reports" / "cdc.rpt", started)
+            if gate == "cdc"
+            else None
+        ),
     )

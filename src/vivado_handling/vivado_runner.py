@@ -244,6 +244,16 @@ class VivadoRunner:
             vivado_timeout=self.vivado_timeout,
         )
 
+        launch_error = getattr(result, "launch_error", None)
+        if isinstance(launch_error, str):
+            # Nothing ran, so there is no log to diagnose. Say why instead of
+            # reporting "rc=None at unknown: 0 errors".
+            raise VivadoIntegrationError(
+                f"Vivado could not be started: {launch_error}. "
+                "Point --vivado-path at the Vivado install folder (the one "
+                "containing bin/vivado), or source Vivado's settings64.sh "
+                "before running."
+            )
         if result.exit_code != 0:
             try:
                 diagnostics = build_vivado_diagnostics(

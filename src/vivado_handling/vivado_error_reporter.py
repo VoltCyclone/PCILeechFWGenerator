@@ -174,6 +174,20 @@ class VivadoRunResult:
     timed_out: bool = False
     started_at_ns: int | None = None
     monitor_failed: bool = False
+    # Why the Vivado process could not be started (OSError text, no path).
+    launch_error: str | None = None
+
+
+def _launch_error_text(exc: OSError) -> str:
+    """Why Popen failed, naming the file but not its directory.
+
+    Error reports must not carry host paths, but the basename says whether
+    Vivado itself or something else (such as the working folder) was missing.
+    """
+    reason = exc.strerror or type(exc).__name__
+    if exc.filename:
+        return f"{reason} ({os.path.basename(str(exc.filename).rstrip('/'))})"
+    return reason
 
 
 class ColorFormatter:
@@ -1106,7 +1120,13 @@ def run_vivado_with_error_reporting(
         )
     except OSError as exc:
         log_error_safe(logger, safe_format("Failed to run Vivado: {err}", err=str(exc)))
-        return VivadoRunResult(None, [], [], started_at_ns=started_at_ns)
+        return VivadoRunResult(
+            None,
+            [],
+            [],
+            started_at_ns=started_at_ns,
+            launch_error=_launch_error_text(exc),
+        )
 
     timed_out = False
     process_lock = RLock()

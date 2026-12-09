@@ -975,3 +975,51 @@ def test_direct_build_reports_success_once_without_changing_rc(
         report.assert_called_once_with(stage, 10, None)
     else:
         report.assert_not_called()
+
+
+def _cdc_report_for(cdc):
+    from pcileechfwgenerator.vivado_handling.vivado_diagnostics import (
+        VivadoDiagnostics,
+    )
+    from pcileechfwgenerator.vivado_handling.vivado_runner import VivadoIntegrationError
+
+    error = VivadoIntegrationError("Vivado build failed (rc=1): cdc gate")
+    error.vivado_diagnostics = VivadoDiagnostics(exit_code=1, gate="cdc", cdc=cdc)
+    return telemetry.build_report(error)["vivado"]
+
+
+def test_vivado_report_carries_cdc_rules_and_clock_pairs():
+    """CDC failures report rule IDs and clocks; junk is dropped, not sent."""
+    report = _cdc_report_for(
+        {
+            "rules": {"CDC-10": 87, "CDC-1": 20_000_000, "/home/alice": 3},
+            "clock_pairs": [
+                {
+                    "from": "net_clk",
+                    "to": "clk_125mhz_mux_x0y0",
+                    "rules": ["CDC-10", "not-a-rule"],
+                    "excepted": False,
+                },
+                {"from": "net_clk", "to": "a\nb", "rules": ["CDC-1"]},
+                {"from": "input port clock", "to": "net_clk", "rules": []},
+                "garbage",
+            ],
+        }
+    )
+    assert report["cdc"] == {
+        "rules": {"CDC-10": 87, "CDC-1": 10_000_000},
+        "clock_pairs": [
+            {
+                "from": "net_clk",
+                "to": "clk_125mhz_mux_x0y0",
+                "rules": ["CDC-10"],
+                "excepted": False,
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize("cdc", [None, {"rules": {}}, {"rules": {"bad": 1}}, "x"])
+def test_vivado_report_omits_cdc_without_valid_rules(cdc):
+    """Older Workers reject unknown keys, so cdc is sent only with content."""
+    assert "cdc" not in _cdc_report_for(cdc)

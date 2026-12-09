@@ -242,3 +242,62 @@ def test_blanket_cdc_gate_matches_either_report_layout(tmp_path, line, blocked):
     )
     result = subprocess.run([tcl, str(script)], capture_output=True)
     assert (result.returncode != 0) is blocked, result.stdout.decode()
+
+
+@pytest.mark.parametrize(
+    "setup_slack,hold_slack,expected",
+    [
+        ("-0.026", "0.05", "Routed timing summary failed: setup (clk_pcie -> clk_sys)"),
+        ("0.1", "-0.01", "Routed timing summary failed: hold (clk_pcie -> clk_sys)"),
+        (
+            "0.1",
+            "0.05",
+            "Routed timing summary failed: pulse width or another non-path check",
+        ),
+    ],
+)
+def test_timing_summary_failure_names_the_check_and_clocks(
+    tmp_path, setup_slack, hold_slack, expected
+):
+    """A failed summary says which check failed, without slack numbers."""
+    tcl = shutil.which("tclsh")
+    if not tcl:
+        pytest.skip("Tcl interpreter required")
+    harness = """
+proc version {args} {return test-tool}
+proc open_run {args} {}
+proc report_timing_summary {args} {
+    set f [open reports/timing_summary.rpt w]
+    puts $f "Timing constraints are not met."
+    close $f
+}
+proc report_clocks {args} {}
+proc report_cdc {args} {}
+proc report_drc {args} {}
+proc report_bus_skew {args} {return "Slack (MET) : 0.5ns"}
+proc check_timing {args} {}
+proc get_timing_paths {args} {
+    if {[lsearch $args max] >= 0} {return setup_path}
+    return hold_path
+}
+proc get_property {name object} {
+    switch -- $name {
+        SLACK {return [expr {$object eq "setup_path" ? $::setup : $::hold}]}
+        STARTPOINT_CLOCK {return clk_pcie}
+        ENDPOINT_CLOCK {return clk_sys}
+    }
+}
+"""
+    script = tmp_path / "gate.tcl"
+    script.write_text(
+        f"set setup {setup_slack}\nset hold {hold_slack}\n"
+        + harness
+        + "\nif {[catch {\n"
+        + BUILD_QUALITY_TCL
+        + "\n} why]} {puts stderr $why; exit 1}\n"
+    )
+    result = subprocess.run([tcl, str(script)], cwd=tmp_path, capture_output=True)
+    err = result.stderr.decode()
+    assert result.returncode == 1
+    assert expected in err
+    assert "0.026" not in err and "0.01" not in err
