@@ -1,5 +1,7 @@
 # PCILeech Firmware Generator
 
+PCILeech Firmware Generator builds PCILeech FPGA firmware that presents as a real PCIe card you own. It reads the donor card's configuration over VFIO, generates the SystemVerilog and TCL for your board, and runs Vivado to produce a bitstream.
+
 [![CI](https://github.com/voltcyclone/PCILeechFWGenerator/actions/workflows/consolidated-ci.yml/badge.svg?branch=main)](https://github.com/voltcyclone/PCILeechFWGenerator/actions/workflows/consolidated-ci.yml)
 [![Security](https://github.com/voltcyclone/PCILeechFWGenerator/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/voltcyclone/PCILeechFWGenerator/actions/workflows/security.yml)
 [![codecov](https://codecov.io/gh/voltcyclone/PCILeechFWGenerator/graph/badge.svg?token=JVX3C1WL86)](https://codecov.io/gh/voltcyclone/PCILeechFWGenerator)
@@ -8,31 +10,68 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE.txt)
 [![Discord](https://img.shields.io/badge/Discord-Support-5865F2?logo=discord&logoColor=white)](https://discord.gg/dwQfMNsb7W)
 
-Generate PCIe DMA firmware from real donor hardware. The tool reads a donor card's configuration over VFIO and builds a PCILeech FPGA bitstream that presents as that card.
-
-**Full documentation: <https://pcileechfwgenerator.voltcyclone.info>**
-
 > [!WARNING]
-> You need a real donor card. Firmware is built from the identifiers of an actual device, and placeholder values are rejected. Using your own donor keeps your firmware unique.
+> You need a real donor card. Firmware is built from the identifiers of an actual device, and placeholder values are rejected.
+
+### Quick links
+
+- [Documentation](https://pcileechfwgenerator.voltcyclone.info)
+- [Supported boards](#supported-boards)
+- [Install](#install)
+- [Build your first firmware](#build-your-first-firmware)
+- [Troubleshooting](#troubleshooting)
+- [Discord](https://discord.gg/dwQfMNsb7W)
 
 ## How it works
 
-A build runs in three stages:
+A build has three stages:
 
-1. **Collect (host, root):** reads the donor's config space, BARs, capability chain and MSI-X table over VFIO, and learns register behavior by tracing the native driver with `mmiotrace`.
-2. **Generate (host or container):** renders SystemVerilog, TCL and COE files from the collected data.
-3. **Synthesize (host, Vivado):** builds the bitstream. Timing, clock coverage, DRC and CDC checks must pass before a bitstream is written. Skip this stage with `--templates-only`.
+1. **Collect** (host, root): reads the donor's config space, BARs, capability chain and MSI-X table, and learns register behavior by tracing the native driver with `mmiotrace`.
+2. **Generate** (host or Podman container): renders SystemVerilog, TCL and COE files from the collected data.
+3. **Synthesize** (host, Vivado): builds the bitstream. Timing, clock coverage, DRC and CDC checks must pass before it is written.
 
-See [Host-Container Pipeline](https://pcileechfwgenerator.voltcyclone.info/host-container-pipeline) and [Build Gates](https://pcileechfwgenerator.voltcyclone.info/build-gates) for details.
+`--host-collect-only` stops after stage 1 and `--templates-only` stops after stage 2. For more info see [Host-Container Pipeline](https://pcileechfwgenerator.voltcyclone.info/host-container-pipeline) and [Build Gates](https://pcileechfwgenerator.voltcyclone.info/build-gates).
 
 ## Requirements
 
 - Linux with VFIO and IOMMU enabled (Ubuntu 22.04+ or Debian 12+). macOS, Windows and WSL2 are not supported.
 - Python 3.11 or newer
-- A donor PCIe card (an inexpensive NIC, sound or capture card works)
-- A PCILeech FPGA board, such as `pcileech_35t325_x1`, `pcileech_75t484_x1` or `pcileech_100t484_x1`
-- Xilinx Vivado 2022.2 or newer to build bitstreams. The free edition covers 7-series boards.
+- A donor PCIe card (an inexpensive NIC, sound card or capture card works)
+- A PCILeech FPGA board from the [list below](#supported-boards)
+- Xilinx Vivado, only for stage 3. Vivado 2026.1 and newer need a license even for the free tier (generate a free one from AMD, or use 2025.2, which runs without one).
 - Optional: Podman, to run the generate stage in a container
+
+## Supported boards
+
+Pass the board ID to `--board`. The TUI shows the same list by product name.
+
+| Board | `--board` ID | FPGA | PCIe |
+| --- | --- | --- | --- |
+| CaptainDMA 75T | `pcileech_75t484_x1` | Artix-7 75T | x1 |
+| CaptainDMA 100T | `pcileech_100t484_x1` | Artix-7 100T | x1 |
+| CaptainDMA M2 100T | `pcileech_100t484_m2` | Artix-7 100T | x1 |
+| CaptainDMA M2 (x1 firmware) | `pcileech_35t325_x1` | Artix-7 35T | x1 |
+| CaptainDMA M2 (x4 firmware) | `pcileech_35t325_x4` | Artix-7 35T | x4 |
+| CaptainDMA 4.1th | `pcileech_35t484_x1` | Artix-7 35T | x1 |
+| Enigma X1 | `pcileech_enigma_x1` | Artix-7 75T | x1 |
+| Screamer PCIe Squirrel | `pcileech_squirrel` | Artix-7 35T | x1 |
+| ZDMA | `pcileech_100t484_x4` | Artix-7 100T | x4 |
+| GBOX | `pcileech_gbox` | Artix-7 35T | x4 |
+
+<details>
+<summary><b>Legacy and development boards</b></summary>
+
+| Board | `--board` ID | FPGA | PCIe |
+| --- | --- | --- | --- |
+| ScreamerM2 | `pcileech_screamer_m2` | Artix-7 35T | x4 |
+| PCIeScreamer | `pcileech_pciescreamer_xc7a35` | Artix-7 35T | x1 |
+| NeTV2 (35T) | `pcileech_netv2_35t` | Artix-7 35T | x4 |
+| NeTV2 (100T) | `pcileech_netv2_100t` | Artix-7 100T | x4 |
+| AC701/FT601 | `pcileech_ac701` | Artix-7 200T | x4 |
+
+</details>
+
+Not sure which one you have? Board photos and vendor notes are in [voltcyclone-fpga](https://github.com/VoltCyclone/voltcyclone-fpga). To add a new board, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Install
 
@@ -45,7 +84,7 @@ pip install "pcileechfwgenerator[tui]"
 pcileech version
 ```
 
-VFIO needs root. Add an alias that runs the venv's Python under sudo (`-E` keeps settings such as `PCILEECH_TELEMETRY`), and load the VFIO modules:
+VFIO needs root. Add an alias that runs the venv's Python under sudo, then load the VFIO modules:
 
 ```bash
 echo "alias pcileech-sudo='sudo -E ~/.pcileech-venv/bin/python3 -m pcileechfwgenerator.pcileech_main'" >> ~/.bashrc
@@ -53,25 +92,41 @@ source ~/.bashrc
 sudo modprobe vfio vfio-pci
 ```
 
+> [!TIP]
+> `sudo -E` keeps your environment, so settings such as `PCILEECH_TELEMETRY` still apply. A plain `sudo pcileech` runs the wrong Python.
+
 IOMMU setup and per-distro notes are in the [Installation Guide](https://pcileechfwgenerator.voltcyclone.info/installation).
 
-## Usage
+## Build your first firmware
+
+**1. Check that the donor is ready.** Find its address with `lspci`, then:
 
 ```bash
-# Check that the donor is ready for VFIO
 pcileech-sudo check --device 0000:03:00.0
-
-# Interactive TUI (recommended for a first build)
-pcileech-sudo tui
-
-# Full build from the command line
-pcileech-sudo build --bdf 0000:03:00.0 --board pcileech_35t325_x1
-
-# Flash the result over USB (needs λConcept usbloader; you pick the programmer)
-pcileech-sudo flash pcileech_datastore/output/pcileech_35t325_x1/output/<top>.bit
 ```
 
-Common build options:
+**2. Build.** The TUI walks you through it and is the easiest way to start:
+
+```bash
+pcileech-sudo tui
+```
+
+Or run the whole build from the command line:
+
+```bash
+pcileech-sudo build --bdf 0000:03:00.0 --board pcileech_75t484_x1
+```
+
+**3. Flash.** `pcileech flash` uses λConcept `usbloader`, which must be in your `PATH`. Boards with their own flashing tool (CaptainDMA uses the CH347 tool) can flash the `.bit` from the output folder instead.
+
+```bash
+pcileech-sudo flash pcileech_datastore/output/pcileech_75t484_x1/output/<top>.bit
+```
+
+The [Build Walkthrough](https://pcileechfwgenerator.voltcyclone.info/build-walkthrough) covers each step in more detail.
+
+<details>
+<summary><b>Common build options</b></summary>
 
 | Option | Effect |
 | --- | --- |
@@ -79,27 +134,31 @@ Common build options:
 | `--templates-only` | Generate files but skip Vivado |
 | `--local` | Generate locally instead of in a container |
 | `--datastore DIR` | Where collected data and output go (default `pcileech_datastore`) |
-| `--vivado-path PATH` | Use a specific Vivado install, for example `/tools/Xilinx/2025.1/Vivado` |
+| `--vivado-path PATH` | Use a specific Vivado install, for example `/tools/Xilinx/2025.2/Vivado` |
 | `--no-mmio-learning` | Skip driver tracing during collection |
-| `--writable-bar-fallback` | Serve writable RAM for a BAR with no learned register model. This is not donor behavior; the default is read-only |
+| `--writable-bar-fallback` | Serve writable RAM for a BAR with no learned register model. This is not donor behavior. The default is read-only. |
 | `--ft601-legacy-phy` | Use the older FT601 PHY (CaptainDMA 100T only) |
 
-Vivado runs without a time limit by default. Set `PCILEECH_VIVADO_TIMEOUT` to a positive number of seconds to enforce a limit.
+Vivado runs without a time limit by default. Set `PCILEECH_VIVADO_TIMEOUT` to a number of seconds to enforce one. Run `pcileech build --help` for the full list.
 
-Run `pcileech build --help` for the full list. The [Quick Start](https://pcileechfwgenerator.voltcyclone.info/quick-start) and [Build Walkthrough](https://pcileechfwgenerator.voltcyclone.info/build-walkthrough) cover a first build step by step.
+</details>
 
-### Output
+<details>
+<summary><b>Where the output goes</b></summary>
 
-```
+```text
 pcileech_datastore/
 ├── device_context.json    # collected donor data
 ├── msix_data.json         # collected MSI-X data
 └── output/                # generated sources, build_all.tcl, and the .bit after synthesis
 ```
 
-### Offline captures
+</details>
 
-You can collect a donor once and generate firmware later without it connected, on the same machine:
+<details>
+<summary><b>Building later without the donor (offline captures)</b></summary>
+
+Collect a donor once, then generate firmware later on the same machine without it connected:
 
 ```bash
 pcileech-sudo capture collect --bdf 0000:03:00.0 --output ./captures/donor
@@ -107,35 +166,49 @@ pcileech build --from-capture ./captures/donor --board pcileech_75t484_x1 --temp
 ```
 
 > [!WARNING]
-> Builds from a saved capture are unverified: nothing checks that the capture still matches hardware you have. Each one prints a warning and asks you to accept the risk (or needs `--accept-offline-risk` in scripts). Captures only work on the machine that collected them and contain your donor's real identity, so don't share them.
+> Builds from a saved capture are unverified: nothing checks that the capture still matches hardware you have. Each build prints a warning and asks you to accept the risk (scripts pass `--accept-offline-risk`). Captures only work on the machine that collected them and contain your donor's real identity, so don't share them.
 
 See [Offline Captures](https://pcileechfwgenerator.voltcyclone.info/offline-captures) for validation, import and limits.
 
-### What the firmware supports
+</details>
 
-The firmware serves a full 4 KB config-space shadow (including extended capabilities) and the donor's MSI-X table from its own BAR. It does not generate interrupts, and registers the capture can't explain are not emulated. Board coverage and limits are in [MSI-X and Requester Support](https://pcileechfwgenerator.voltcyclone.info/msix-and-requester) and [Config Space Shadow](https://pcileechfwgenerator.voltcyclone.info/config-space-shadow).
+<details>
+<summary><b>What the firmware emulates</b></summary>
+
+The firmware serves a full 4 KB config-space shadow (including extended capabilities) and the donor's MSI-X table from its own BAR. It does not generate interrupts, and registers the capture can't explain are not emulated.
+
+Board coverage and limits are in [MSI-X and Requester Support](https://pcileechfwgenerator.voltcyclone.info/msix-and-requester) and [Config Space Shadow](https://pcileechfwgenerator.voltcyclone.info/config-space-shadow).
+
+</details>
 
 ## Troubleshooting
 
 | Symptom | Fix |
 | --- | --- |
-| `externally-managed-environment` | Install into a venv, as shown above |
+| `externally-managed-environment` | Install into a venv, as shown in [Install](#install) |
 | `No module named 'textual'` | `pip install "pcileechfwgenerator[tui]"` |
 | Permission denied, or VFIO errors | Run through `pcileech-sudo`, and run `sudo modprobe vfio vfio-pci` |
+| Vivado says no valid license was found | Generate a free license for 2026.1+, or use Vivado 2025.2 |
+| `usbloader not found in PATH` | Install λConcept `usbloader`, or flash the `.bit` with your board's own tool |
 | "No boards available" in a source checkout | `git submodule update --init --recursive` |
 | TUI refuses an older saved profile | Open the profile, reset the settings it lists to their defaults, and save |
 
-For anything else, run `pcileech-sudo check --device <BDF>` (add `--fix --interactive` to step through suggested fixes), then see the [Troubleshooting Guide](https://pcileechfwgenerator.voltcyclone.info/troubleshooting) or ask on [Discord](https://discord.gg/dwQfMNsb7W). Bug reports go in [GitHub Issues](https://github.com/VoltCyclone/PCILeechFWGenerator/issues/new/choose). From a source checkout you can attach the output of `help_ticket.sh`, but review it first: it includes your hostname and the full `lspci` device list.
+Still stuck? Run `pcileech-sudo check --device <BDF> --fix --interactive` to step through suggested fixes, then:
 
-# Safety
+- Read the [Troubleshooting Guide](https://pcileechfwgenerator.voltcyclone.info/troubleshooting)
+- Ask on [Discord](https://discord.gg/dwQfMNsb7W)
+- File a [bug report](https://github.com/VoltCyclone/PCILeechFWGenerator/issues/new/choose). From a source checkout you can attach the output of `help_ticket.sh`, but review it first: it includes your hostname and the full `lspci` device list.
 
-- Keep generated firmware and captures private. They contain real device identifiers.
-- Build on dedicated hardware, never on a production system.
-- After collection, rebind the donor to its original driver (the TUI and CLI offer this).
+## Safety
+
+> [!IMPORTANT]
+> - Keep generated firmware and captures private. They contain real device identifiers.
+> - Build on dedicated hardware, never on a production system.
+> - After collection, rebind the donor to its original driver. The TUI and CLI offer to do this.
 
 ## Contributing
 
-To work from source, clone with submodules and install the dev extras:
+Clone with submodules and install the dev extras:
 
 ```bash
 git clone --recurse-submodules https://github.com/voltcyclone/PCILeechFWGenerator.git
@@ -147,7 +220,7 @@ sudo -E .venv/bin/python3 pcileech.py tui
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for tests, code style and pull requests.
 
-## Acknowledgments
+### Acknowledgments
 
 - The PCILeech community, for feedback and contributions
 - @Simonrak, for the writemask implementation

@@ -45,6 +45,7 @@ from pcileechfwgenerator.error_utils import extract_root_cause
 from pcileechfwgenerator.exceptions import (
     PCILeechGenerationError,
     PlatformCompatibilityError,
+    TemplateError,
 )
 from pcileechfwgenerator.pci_capability.msix_bar_validator import (
     validate_msix_bar_configuration,
@@ -78,6 +79,22 @@ def _hex_or_none(value: Optional[int]) -> Optional[str]:
 
 if TYPE_CHECKING:
     from pcileechfwgenerator.host_collect.snapshot import DonorSnapshot
+
+
+def _generation_root_cause(error: BaseException) -> str:
+    """Return the message that best explains ``error``.
+
+    A template failure keeps our ``TemplateError`` message, which names the
+    template (and line, for syntax errors). The bare Jinja message at the end
+    of the chain does not, so users and error reports could not tell which
+    template failed.
+    """
+    current: Optional[BaseException] = error
+    while current is not None:
+        if isinstance(current, TemplateError):
+            return str(current)
+        current = current.__cause__
+    return extract_root_cause(error)
 
 
 @dataclass
@@ -397,9 +414,8 @@ class PCILeechGenerator:
             ),
             prefix="PCIL",
         )
-        root_cause = extract_root_cause(e)
         return PCILeechGenerationError(
-            "Firmware generation failed", root_cause=root_cause
+            "Firmware generation failed", root_cause=_generation_root_cause(e)
         )
 
     @contextmanager
@@ -760,9 +776,9 @@ class PCILeechGenerator:
             return dict(template_context)
 
         except Exception as e:
-            root_cause = extract_root_cause(e)
             raise PCILeechGenerationError(
-                "Template context building failed", root_cause=root_cause
+                "Template context building failed",
+                root_cause=_generation_root_cause(e),
             )
 
     def _generate_systemverilog_modules(
