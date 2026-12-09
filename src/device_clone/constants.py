@@ -157,7 +157,7 @@ def get_fallback_device_id(vendor_id: Optional[int] = None) -> int:
 # Board to FPGA part mapping
 BOARD_PARTS = {
     # Original boards
-    "35t": "xc7a35tcsg324-2",
+    "35t": "xc7a35tfgg484-2",
     "75t": "xc7a75tfgg484-2",
     # 100T CaptainDMA is an Artix-7 100T (FGG484-1). Use the 7-series part.
     "100t": "xc7a100tfgg484-1",

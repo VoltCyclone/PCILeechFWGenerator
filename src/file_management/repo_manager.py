@@ -289,7 +289,7 @@ class RepoManager:
         mapping = {
             "35t": repo_root / "PCIeSquirrel",
             "75t": repo_root / "EnigmaX1",
-            "100t": repo_root / "ZDMA",
+            "100t": repo_root / "ZDMA" / "100T",
             # CaptainDMA variants
             "pcileech_75t484_x1": repo_root / "CaptainDMA" / "75t484_x1",
             "pcileech_35t484_x1": repo_root / "CaptainDMA" / "35t484_x1",

@@ -61,8 +61,12 @@ def startup_qualification_guard_tcl(
     )
     return (
         f"set _startup_ip {ip_variable}\n"
+        # The DRP startup controller was qualified against the pcie_7x core
+        # that Vivado 2026.1 generates. Say so, so users know what to install.
         'if {[version -short] ne "2026.1"} '
-        '{error "Unqualified requester Vivado version"}\n'
+        '{error "Unqualified requester Vivado version [version -short]: this '
+        "donor's completion-timeout capability needs the startup controller "
+        'qualified on Vivado 2026.1. Build with Vivado 2026.1."}\n'
         'if {[get_property IPDEF $_startup_ip] ne "xilinx.com:ip:pcie_7x:3.3"} '
         '{error "Unqualified requester IP version"}\n'
         'if {[get_property PART [current_project]] ne "xc7a100tfgg484-1"} '

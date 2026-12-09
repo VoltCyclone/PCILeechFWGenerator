@@ -139,7 +139,7 @@ The [Build Walkthrough](https://pcileechfwgenerator.voltcyclone.info/build-walkt
 | `--writable-bar-fallback` | Serve writable RAM for a BAR with no learned register model. This is not donor behavior. The default is read-only. |
 | `--ft601-legacy-phy` | Use the older FT601 PHY (CaptainDMA 100T only) |
 
-Vivado runs without a time limit by default. Set `PCILEECH_VIVADO_TIMEOUT` to a number of seconds to enforce one. Run `pcileech build --help` for the full list.
+Vivado runs without a time limit by default. Pass `--vivado-timeout SECONDS` or set `PCILEECH_VIVADO_TIMEOUT` to enforce one. Run `pcileech build --help` for the full list.
 
 </details>
 

@@ -789,8 +789,10 @@ Environment Variables:
     build_parser.add_argument(
         "--vivado-timeout",
         type=int,
-        default=3600,
-        help="Timeout for Vivado operations in seconds (default: 3600)",
+        default=None,
+        choices=range(60, 86401),
+        metavar="SECONDS",
+        help="Stop Vivado after this many seconds (60-86400, default: no limit)",
     )
     build_parser.add_argument(
         "--host-collect-only",
@@ -843,8 +845,6 @@ Environment Variables:
     # Flash command
     flash_parser = subparsers.add_parser("flash", help="Flash firmware to device")
     flash_parser.add_argument("firmware", help="Path to firmware file")
-    flash_parser.add_argument("--board", help="Board type for flashing")
-    flash_parser.add_argument("--device", help="USB device for flashing")
 
     # Check command (VFIO)
     check_parser = subparsers.add_parser(
@@ -852,7 +852,10 @@ Environment Variables:
     )
     check_parser.add_argument("--device", help="Specific device to check (BDF format)")
     check_parser.add_argument(
-        "--interactive", "-i", action="store_true", help="Interactive remediation mode"
+        "--interactive",
+        "-i",
+        action="store_true",
+        help="Generate the fix script and ask before running it (implies --fix)",
     )
     check_parser.add_argument(
         "--fix", action="store_true", help="Attempt to fix issues automatically"
@@ -1815,7 +1818,7 @@ def run_local_templating(args):
             donor_template=getattr(args, "donor_template", None),
             vivado_path=getattr(args, "vivado_path", None),
             vivado_jobs=getattr(args, "vivado_jobs", 4),
-            vivado_timeout=getattr(args, "vivado_timeout", 3600),
+            vivado_timeout=getattr(args, "vivado_timeout", None),
             enable_error_injection=getattr(args, "enable_error_injection", False),
             writable_bar_fallback=getattr(args, "writable_bar_fallback", False),
             strict_bar_fidelity=getattr(args, "strict_bar_fidelity", False),
@@ -1905,6 +1908,7 @@ def run_host_vivado(args):
         logger=logger,
         device_config=None,
         vivado_jobs=getattr(args, "vivado_jobs", 4),
+        vivado_timeout=getattr(args, "vivado_timeout", None),
     )
     runner.run()
     args._vivado_diagnostics = getattr(runner, "diagnostics", None)
@@ -2090,8 +2094,8 @@ def handle_check(args):
         # Render the report
         render(report)
 
-        # Handle fix option
-        if args.fix:
+        # --interactive only makes sense with a fix script to run.
+        if args.fix or args.interactive:
             if report.overall == Status.OK:
                 log_info_safe(
                     logger,

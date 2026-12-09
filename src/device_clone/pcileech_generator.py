@@ -978,8 +978,9 @@ class PCILeechGenerator:
                         error_msg = safe_format(
                             "Output directory {path} is not writable in container. "
                             "This is likely a volume mount permission issue. "
-                            "On the HOST, run: sudo chmod 777 {path} "
-                            "or ensure volume is mounted with write permissions. "
+                            "On the HOST, give the build user ownership with "
+                            'sudo chown -R "$USER" {path}, or mount the volume '
+                            "with Podman's :U option. "
                             "Directory mode: {mode}",
                             path=output_dir,
                             mode=oct(stat_info.st_mode),
@@ -1026,8 +1027,8 @@ class PCILeechGenerator:
                         "Cannot create constraints directory {path}: "
                         "Permission denied. "
                         "Parent directory {parent} ownership: {owner}. "
-                        "Check volume mount permissions or run: "
-                        "chmod 777 {parent}",
+                        "Check volume mount permissions, or give the build "
+                        'user ownership with: sudo chown -R "$USER" {parent}',
                         path=constraints_dir,
                         parent=output_dir,
                         owner=(

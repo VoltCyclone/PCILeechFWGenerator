@@ -123,3 +123,69 @@ def test_tui_configuration_accepts_m2_100t():
     from pcileechfwgenerator.tui.models.configuration import VALID_BOARD_TYPES
 
     assert "pcileech_100t484_m2" in VALID_BOARD_TYPES
+
+
+# Legacy shorthand aliases and the canonical board each one stands for.
+LEGACY_ALIASES = {
+    "35t": "pcileech_squirrel",
+    "75t": "pcileech_enigma_x1",
+    "100t": "pcileech_100t484_x4",
+}
+
+
+def test_legacy_aliases_match_canonical_board_config():
+    """Each alias must resolve to the same dir, part and lanes as its board."""
+    for alias, canonical in LEGACY_ALIASES.items():
+        assert (
+            BoardDiscovery.BOARD_CONFIGS[alias]
+            == BoardDiscovery.BOARD_CONFIGS[canonical]
+        ), alias
+        assert (
+            BoardDiscovery.PCIE_REFCLK_LOC_MAP[alias]
+            == BoardDiscovery.PCIE_REFCLK_LOC_MAP[canonical]
+        ), alias
+
+
+def test_100t_alias_is_artix7_zdma_not_ultrascale():
+    cfg = BoardDiscovery.BOARD_CONFIGS["100t"]
+    assert cfg["dir"] == "ZDMA/100T"
+    assert cfg["fpga_part"] == "xc7a100tfgg484-1"
+    assert not cfg["fpga_part"].startswith("xczu")
+    assert BoardDiscovery._detect_fpga_family(cfg["fpga_part"]) == (
+        BoardDiscovery._detect_fpga_family(
+            BoardDiscovery.BOARD_CONFIGS["pcileech_100t484_x4"]["fpga_part"]
+        )
+    )
+
+
+def test_repo_manager_legacy_aliases_match_canonical_paths(tmp_path):
+    from pcileechfwgenerator.file_management.repo_manager import RepoManager
+
+    for rel in ("PCIeSquirrel", "EnigmaX1", "ZDMA/100T"):
+        (tmp_path / rel).mkdir(parents=True, exist_ok=True)
+    for alias, canonical in LEGACY_ALIASES.items():
+        assert RepoManager.get_board_path(
+            alias, repo_root=tmp_path
+        ) == RepoManager.get_board_path(canonical, repo_root=tmp_path), alias
+    assert RepoManager.get_board_path("100t", repo_root=tmp_path) == (
+        tmp_path / "ZDMA" / "100T"
+    )
+
+
+def test_constants_alias_parts_agree_with_board_discovery():
+    """BOARD_PARTS must not disagree with discovery for the 75t/100t aliases."""
+    for alias in ("75t", "100t"):
+        assert (
+            constants.BOARD_PARTS[alias]
+            == BoardDiscovery.BOARD_CONFIGS[alias]["fpga_part"]
+        ), alias
+
+
+def test_constants_legacy_aliases_match_discovery():
+    """BOARD_PARTS aliases must name the same part as board discovery."""
+    from pcileechfwgenerator.device_clone.constants import BOARD_PARTS
+    from pcileechfwgenerator.file_management.board_discovery import BoardDiscovery
+
+    for alias in ("35t", "75t", "100t"):
+        expected = BoardDiscovery.BOARD_CONFIGS[alias]["fpga_part"]
+        assert BOARD_PARTS[alias] == expected, alias

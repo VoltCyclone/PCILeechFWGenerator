@@ -314,7 +314,7 @@ def test_reproduction_command_defaults_minimal():
         vivado=False,
         vivado_path=None,
         vivado_jobs=4,  # default -> should be omitted
-        vivado_timeout=3600,  # default -> should be omitted
+        vivado_timeout=None,  # default -> should be omitted
         preload_msix=True,  # default -> should not add --no-preload-msix
         enable_error_injection=False,
         issue_report_json=None,
@@ -1793,6 +1793,7 @@ def test_firmware_builder_run_vivado_user_path(mock_firmware_builder):
             logger=builder.logger,
             device_config=None,
             vivado_jobs=builder.config.vivado_jobs,
+            vivado_timeout=builder.config.vivado_timeout,
         )
         mock_runner.run.assert_called_once()
 
@@ -1827,6 +1828,7 @@ def test_firmware_builder_run_vivado_auto_detect(mock_firmware_builder):
             logger=builder.logger,
             device_config=None,
             vivado_jobs=builder.config.vivado_jobs,
+            vivado_timeout=builder.config.vivado_timeout,
         )
         mock_runner.run.assert_called_once()
 

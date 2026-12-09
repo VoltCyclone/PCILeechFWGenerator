@@ -58,6 +58,7 @@ class VivadoRunner:
         device_config: Optional[Dict[str, Any]] = None,
         prefix: str = "VIVADO",
         vivado_jobs: Optional[int] = None,
+        vivado_timeout: Optional[int] = None,
     ):
         """Initialize VivadoRunner with simplified configuration.
 
@@ -69,12 +70,15 @@ class VivadoRunner:
             device_config: Optional device configuration dictionary
             vivado_jobs: Selected launch_runs job count; None keeps the
                 generated script's default
+            vivado_timeout: Seconds before Vivado is stopped; None means no
+                limit unless PCILEECH_VIVADO_TIMEOUT sets one
         """
         self.logger: logging.Logger = logger or get_logger(self.__class__.__name__)
         self.board: str = board
         self.output_dir: Path = Path(output_dir)
         self.vivado_path: str = vivado_path
         self.device_config: Optional[Dict[str, Any]] = device_config
+        self.vivado_timeout: Optional[int] = vivado_timeout
         self.vivado_jobs: Optional[int] = (
             None if vivado_jobs is None else validate_vivado_jobs(vivado_jobs)
         )
@@ -237,6 +241,7 @@ class VivadoRunner:
             build_tcl,
             self.output_dir,
             self.vivado_executable,
+            vivado_timeout=self.vivado_timeout,
         )
 
         if result.exit_code != 0:

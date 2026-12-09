@@ -225,3 +225,44 @@ def test_runner_logs_reasons_and_paths_containing_braces(caplog):
         runner._report_unpublished_build(error)
     assert "near {key}" in caplog.text
     assert "/builds/{run}/output/top.bit" in caplog.text
+
+
+def test_runner_passes_the_vivado_timeout(tmp_path, monkeypatch):
+    script = _project(tmp_path)
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    runner.vivado_timeout = 7200
+    seen = {}
+
+    def vivado(*args, **kwargs):
+        seen["timeout"] = kwargs.get("vivado_timeout")
+        raise RuntimeError("stop after the call")
+
+    monkeypatch.setattr(
+        vivado_error_reporter, "run_vivado_with_error_reporting", vivado
+    )
+    with pytest.raises(RuntimeError, match="stop after the call"):
+        runner.run()
+    assert seen["timeout"] == 7200
+
+
+def test_requester_version_gate_says_what_to_install():
+    from pcileechfwgenerator.device_clone.requester_tracking import (
+        QUALIFIED_STARTUP_MODEL_SHA256,
+        QUALIFIED_STARTUP_SOURCE_SHA256,
+        RequesterStartupQualification,
+    )
+    from pcileechfwgenerator.vivado_handling.requester_qualification import (
+        startup_qualification_guard_tcl,
+    )
+
+    qualification = RequesterStartupQualification(
+        qualification_id="captaindma100t-gen1-abcd-drp64-v1",
+        scope="controller_model_only",
+        board="pcileech_100t484_x1",
+        source_sha256=dict(QUALIFIED_STARTUP_SOURCE_SHA256),
+        model_evidence_sha256=dict(QUALIFIED_STARTUP_MODEL_SHA256),
+    )
+    tcl = startup_qualification_guard_tcl(qualification, ip_variable="$ip")
+    # The found version is interpolated, and the gate classifier still matches.
+    assert "Unqualified requester Vivado version [version -short]:" in tcl
+    assert "Build with Vivado 2026.1." in tcl
