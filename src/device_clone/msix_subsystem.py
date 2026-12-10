@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 from pcileechfwgenerator.device_clone.msix_layout import (
+    pcie_7x_unrepresentable,
     MsixCapability,
     MsixLayout,
     MsixLayoutError,
@@ -245,6 +246,19 @@ def plan_msix_subsystem(
         # override advertises it; MSI-X is only generated when they agree.
         return MsixSubsystemPlan(
             present=True, reason="the MSI-X BAR disagrees with the IP aperture"
+        )
+    unrepresentable = pcie_7x_unrepresentable(
+        layout.vectors, layout.table_start, layout.pba_start
+    )
+    if unrepresentable:
+        # Advertising a nearby value would point the host driver at the wrong
+        # table or PBA, so the RTL, interrupt strategy and IP all leave MSI-X
+        # out together.
+        return MsixSubsystemPlan(
+            present=True,
+            reason="the pcie_7x IP cannot take this MSI-X layout ("
+            + ", ".join(unrepresentable)
+            + ")",
         )
     if board_error:
         return MsixSubsystemPlan(present=True, reason=board_error)

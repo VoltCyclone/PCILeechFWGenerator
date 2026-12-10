@@ -43,7 +43,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Optional, cast
 
-from pcileechfwgenerator.device_clone.msix_layout import MsixLayoutError
+from pcileechfwgenerator.device_clone.msix_layout import (
+    MsixLayoutError,
+    pcie_7x_unrepresentable,
+)
 from pcileechfwgenerator.device_clone.msix_subsystem import (
     MsixSubsystemPlan,
     plan_msix_subsystem,
@@ -473,6 +476,10 @@ _IDENTITY_KEYS = frozenset(
     }
 )
 _MSIX_BIR_KEYS = frozenset({"CONFIG.MSIx_Table_BIR", "CONFIG.MSIx_PBA_BIR"})
+# Written as hex digits (see msix_ip_hex_fields), so read back as hex too.
+_MSIX_HEX_KEYS = frozenset(
+    {"CONFIG.MSIx_Table_Size", "CONFIG.MSIx_Table_Offset", "CONFIG.MSIx_PBA_Offset"}
+)
 
 
 def validate_donor_ip_build_config(extra: "DonorPCIeIPConfig | None") -> None:
@@ -522,6 +529,33 @@ def _msix_bir_token(bir: int, bar64_lowers: "set[int]") -> str:
     return f"BAR_{bir + 1}:{bir}" if bir in bar64_lowers else f"BAR_{bir}"
 
 
+def msix_ip_hex_fields(
+    table_size: int, table_offset: int, pba_offset: int
+) -> "dict[str, str]":
+    """Spell the MSI-X layout the way the 7-series pcie_7x IP reads it.
+
+    The IP treats MSIx_Table_Size (vector count), MSIx_Table_Offset and
+    MSIx_PBA_Offset as hex (its GUI says "Table Size (Hex)" and its model
+    proc runs ConvertHexToDec), so decimal 8192 became PBA offset 0x8192 and
+    10 vectors became 16. The parameters are still declared long, though:
+    Vivado 2026.1 refuses any value with a hex letter (IP_Flow 19-3452). So
+    the layout is written as uppercase hex, and callers must check
+    msix_ip_unrepresentable before advertising it.
+    """
+    return {
+        "CONFIG.MSIx_Table_Size": f"{table_size:X}",
+        "CONFIG.MSIx_Table_Offset": f"{table_offset:X}",
+        "CONFIG.MSIx_PBA_Offset": f"{pba_offset:X}",
+    }
+
+
+def msix_ip_unrepresentable(
+    table_size: int, table_offset: int, pba_offset: int
+) -> "list[str]":
+    """Name the MSI-X fields the pcie_7x IP cannot take (letters, range)."""
+    return pcie_7x_unrepresentable(table_size, table_offset, pba_offset)
+
+
 def _is_mandatory_key(key: str) -> bool:
     return (
         key in _IDENTITY_KEYS
@@ -548,7 +582,7 @@ def _mandatory_checks(
         key, value = line.split(None, 1)
         if not _is_mandatory_key(key) or key in checks:
             continue
-        if key in _IDENTITY_KEYS:
+        if key in _IDENTITY_KEYS or key in _MSIX_HEX_KEYS:
             kind = "hex"
         elif key in _MSIX_BIR_KEYS:
             # A 64-bit pair is written as BAR_<N+1>:<N>; the read-back may use
@@ -795,8 +829,23 @@ def _format_extra_config_lines(extra: "DonorPCIeIPConfig") -> list[str]:
                 if not (0 <= bir <= 5):
                     raise ValueError(f"{label} {bir} is not a valid BAR index (0..5)")
 
+            fields = msix_ip_hex_fields(
+                table_size,
+                cast(int, extra.msix_table_offset),
+                cast(int, extra.msix_pba_offset),
+            )
+            unrepresentable = msix_ip_unrepresentable(
+                table_size,
+                cast(int, extra.msix_table_offset),
+                cast(int, extra.msix_pba_offset),
+            )
+            if unrepresentable:
+                raise ValueError(
+                    "the pcie_7x IP cannot take this MSI-X layout: "
+                    + ", ".join(unrepresentable)
+                )
             out.append("CONFIG.MSIx_Enabled true")
-            out.append(f"CONFIG.MSIx_Table_Size {extra.msix_table_size}")
+            out.append(f"CONFIG.MSIx_Table_Size {fields['CONFIG.MSIx_Table_Size']}")
             if extra.served_bars:
                 served = served_bars_from_config({"served_bars": extra.served_bars})
                 served_indices = {bar.index for bar in served or ()}
@@ -813,9 +862,9 @@ def _format_extra_config_lines(extra: "DonorPCIeIPConfig") -> list[str]:
             table_bir = _msix_bir_token(cast(int, extra.msix_table_bir), bar64_lowers)
             pba_bir = _msix_bir_token(cast(int, extra.msix_pba_bir), bar64_lowers)
             out.append(f"CONFIG.MSIx_Table_BIR {table_bir}")
-            out.append(f"CONFIG.MSIx_Table_Offset {extra.msix_table_offset}")
+            out.append(f"CONFIG.MSIx_Table_Offset {fields['CONFIG.MSIx_Table_Offset']}")
             out.append(f"CONFIG.MSIx_PBA_BIR {pba_bir}")
-            out.append(f"CONFIG.MSIx_PBA_Offset {extra.msix_pba_offset}")
+            out.append(f"CONFIG.MSIx_PBA_Offset {fields['CONFIG.MSIx_PBA_Offset']}")
 
     if extra.ari_forwarding_supported is not None:
         out.append(
@@ -1075,10 +1124,21 @@ def donor_pcie_ip_config_from_result(result: dict) -> "DonorPCIeIPConfig":
                 else bar_index == layout.served_bar.index
                 and bar_aperture_size == layout.served_bar.size
             )
+            unrepresentable = msix_ip_unrepresentable(
+                layout.vectors, layout.table_start, layout.pba_start
+            )
             if not aperture_matches:
                 # The generated RTL serves this layout; refuse rather than
                 # advertise a capability at a different BAR or size.
                 reason = "the MSI-X BAR disagrees with the IP aperture"
+            elif unrepresentable:
+                # Advertising a nearby value would point the host driver at
+                # the wrong table or PBA, so leave MSI-X out instead.
+                reason = (
+                    "the pcie_7x IP cannot take this MSI-X layout ("
+                    + ", ".join(unrepresentable)
+                    + ")"
+                )
             else:
                 msix_enabled = True
                 msix_table_size = layout.vectors

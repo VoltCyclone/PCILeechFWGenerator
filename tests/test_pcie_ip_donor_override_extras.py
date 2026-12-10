@@ -103,11 +103,11 @@ def test_msix_advertisement_depends_on_generation_not_capture(
     if generated:
         assert set(line for line in lines if "MSIx_" in line) == {
             "CONFIG.MSIx_Enabled true",
-            "CONFIG.MSIx_Table_Size 65",
+            "CONFIG.MSIx_Table_Size 41",
             "CONFIG.MSIx_Table_BIR BAR_3:2",
-            "CONFIG.MSIx_Table_Offset 8192",
+            "CONFIG.MSIx_Table_Offset 2000",
             "CONFIG.MSIx_PBA_BIR BAR_3:2",
-            "CONFIG.MSIx_PBA_Offset 12288",
+            "CONFIG.MSIx_PBA_Offset 3000",
         }
         assert not caplog.records
     else:
@@ -487,11 +487,12 @@ class TestMsixBundleEmission:
         )
         tcl = generate_pcie_ip_override_tcl(_intel_donor(), extra=extra)
         assert "CONFIG.MSIx_Enabled true" in tcl
-        assert "CONFIG.MSIx_Table_Size 16" in tcl
+        # The IP reads these as hex: 16 vectors, offsets 0x2000 / 0x3000.
+        assert "CONFIG.MSIx_Table_Size 10" in tcl
         assert "CONFIG.MSIx_Table_BIR BAR_2" in tcl
-        assert "CONFIG.MSIx_Table_Offset 8192" in tcl  # 0x2000 = 8192 decimal
+        assert "CONFIG.MSIx_Table_Offset 2000" in tcl
         assert "CONFIG.MSIx_PBA_BIR BAR_2" in tcl
-        assert "CONFIG.MSIx_PBA_Offset 12288" in tcl
+        assert "CONFIG.MSIx_PBA_Offset 3000" in tcl
 
     def test_emits_disabled_when_explicit_false(self):
         # An explicit msix_enabled=False asserts the donor has no MSI-X; emit
@@ -1046,3 +1047,54 @@ class TestCplTimeoutFidelity:
         )
         caps = [g["capability"] for g in summary["cpl_timeout_fidelity_gaps"]]
         assert "DevCap2.CompletionTimeoutRangesSupported" in caps
+
+
+class TestMsixIpHexSpelling:
+    """The pcie_7x IP reads the MSI-X layout as hex but refuses hex letters.
+
+    Checked on Vivado 2026.1: decimal 8192 generated MSIX_CAP_PBA_OFFSET
+    29'h8192, 10 vectors generated TABLE_SIZE 11'h00F (16), and 'A', '00A',
+    '0xA' and 'A000' all fail with IP_Flow 19-3452.
+    """
+
+    def test_layout_is_written_as_hex(self):
+        assert override.msix_ip_hex_fields(16, 0x2000, 0x3000) == {
+            "CONFIG.MSIx_Table_Size": "10",
+            "CONFIG.MSIx_Table_Offset": "2000",
+            "CONFIG.MSIx_PBA_Offset": "3000",
+        }
+
+    @pytest.mark.parametrize(
+        "layout, bad",
+        [
+            ((10, 0x0, 0x2000), ["MSIx_Table_Size=0xA needs a hex letter"]),
+            (
+                (32, 0xA000, 0xB000),
+                [
+                    "MSIx_Table_Offset=0xA000 needs a hex letter",
+                    "MSIx_PBA_Offset=0xB000 needs a hex letter",
+                ],
+            ),
+            ((16, 0x0, 0x2000), []),
+            (
+                (16, 0x0, 0x30000000),
+                ["MSIx_PBA_Offset=805306368 is outside 0x0..0x1FFFFFFF"],
+            ),
+            ((16, 0x4, 0x2000), ["MSIx_Table_Offset=0x4 is not 8-byte aligned"]),
+            ((0, 0x0, 0x2000), ["MSIx_Table_Size=0 is outside 0x1..0x800"]),
+        ],
+    )
+    def test_values_needing_hex_letters_are_named(self, layout, bad):
+        assert override.msix_ip_unrepresentable(*layout) == bad
+
+    def test_explicit_unrepresentable_layout_is_refused(self):
+        extra = DonorPCIeIPConfig(
+            msix_enabled=True,
+            msix_table_size=10,
+            msix_table_bir=2,
+            msix_table_offset=0x2000,
+            msix_pba_bir=2,
+            msix_pba_offset=0x3000,
+        )
+        with pytest.raises(ValueError, match="MSIx_Table_Size=0xA"):
+            generate_pcie_ip_override_tcl(_intel_donor(), extra=extra)

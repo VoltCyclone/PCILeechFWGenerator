@@ -39,6 +39,34 @@ MIN_SERVED_MEMORY_BAR = 4096
 Window = Literal["table", "pba"]
 
 
+# The 7-series pcie_7x core, which every MSI-X-serving board uses, reads
+# MSIx_Table_Size (vector count), MSIx_Table_Offset and MSIx_PBA_Offset as hex
+# but declares them long, so Vivado refuses any value with a hex letter
+# (IP_Flow 19-3452). Its ranges are 1..0x800 vectors and 0..0x1FFFFFFF bytes,
+# and it drops offset bits [2:0].
+PCIE_7X_MAX_VECTORS = 0x800
+PCIE_7X_MAX_OFFSET = 0x1FFFFFFF
+
+
+def pcie_7x_unrepresentable(
+    vectors: int, table_offset: int, pba_offset: int
+) -> "list[str]":
+    """Name each MSI-X field the pcie_7x IP cannot take, with the reason."""
+    problems = []
+    for name, value, low, high, aligned in (
+        ("MSIx_Table_Size", vectors, 1, PCIE_7X_MAX_VECTORS, False),
+        ("MSIx_Table_Offset", table_offset, 0, PCIE_7X_MAX_OFFSET, True),
+        ("MSIx_PBA_Offset", pba_offset, 0, PCIE_7X_MAX_OFFSET, True),
+    ):
+        if not low <= value <= high:
+            problems.append(f"{name}={value} is outside 0x{low:X}..0x{high:X}")
+        elif aligned and value % 8:
+            problems.append(f"{name}=0x{value:X} is not 8-byte aligned")
+        elif not f"{value:X}".isdigit():
+            problems.append(f"{name}=0x{value:X} needs a hex letter")
+    return problems
+
+
 class MsixLayoutError(PCILeechError):
     """The captured MSI-X layout is malformed or not supported by this build."""
 

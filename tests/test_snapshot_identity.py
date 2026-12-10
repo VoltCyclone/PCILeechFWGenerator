@@ -49,13 +49,13 @@ def test_build_rejects_wrong_donor_before_templating(tmp_path, monkeypatch):
     (tmp_path / "device_context.json").write_text(
         json.dumps({"bdf": "0000:63:00.0", "config_space_hex": config_bytes().hex()})
     )
-    monkeypatch.setattr(pcileech, "get_available_boards", lambda: ["test-board"])
+    monkeypatch.setattr(pcileech, "get_available_boards", lambda: ["pcileech_100t484_x1"])
     collect, template, vivado = (Mock(return_value=0) for _ in range(3))
     monkeypatch.setattr(pcileech, "run_host_collect", collect)
     monkeypatch.setattr(pcileech, "run_local_templating", template)
     monkeypatch.setattr(pcileech, "run_host_vivado", vivado)
     args = SimpleNamespace(
-        board="test-board", bdf="0000:03:00.0", datastore=str(tmp_path), local=True
+        board="pcileech_100t484_x1", bdf="0000:03:00.0", datastore=str(tmp_path), local=True
     )
     assert pcileech.handle_build(args) != 0
     collect.assert_not_called()
@@ -338,13 +338,13 @@ def test_host_reuse_checks_live_identity_before_templating(
         return original_open(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", open_with_fake_header)
-    monkeypatch.setattr(pcileech, "get_available_boards", lambda: ["test-board"])
+    monkeypatch.setattr(pcileech, "get_available_boards", lambda: ["pcileech_100t484_x1"])
     collect, template, vivado = (Mock(return_value=0) for _ in range(3))
     monkeypatch.setattr(pcileech, "run_host_collect", collect)
     monkeypatch.setattr(pcileech, "run_local_templating", template)
     monkeypatch.setattr(pcileech, "run_host_vivado", vivado)
     args = SimpleNamespace(
-        board="test-board", bdf="0000:03:00.0", datastore=str(tmp_path), local=True
+        board="pcileech_100t484_x1", bdf="0000:03:00.0", datastore=str(tmp_path), local=True
     )
     assert pcileech.handle_build(args) == (1 if changed else 0)
     collect.assert_not_called()
@@ -676,9 +676,9 @@ def test_address_mismatch_explains_recovery_and_scrubs_identifiers(
         "moved to another slot and its address changed, collect it into a new "
         "--datastore directory. Existing captures are never overwritten."
     )
-    monkeypatch.setattr(pcileech, "get_available_boards", lambda: ["test-board"])
+    monkeypatch.setattr(pcileech, "get_available_boards", lambda: ["pcileech_100t484_x1"])
     args = SimpleNamespace(
-        board="test-board", bdf="0000:03:00.0", datastore=str(datastore), local=True
+        board="pcileech_100t484_x1", bdf="0000:03:00.0", datastore=str(datastore), local=True
     )
     assert pcileech.handle_build(args) == 1
     assert f"Build failed: {message}" in caplog.messages

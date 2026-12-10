@@ -47,7 +47,7 @@ def _context():
 
 
 def _decide(context):
-    result = _result(context, _msix(served=3, vectors=10, table=0, pba=0x2000))
+    result = _result(context, _msix(served=3, vectors=16, table=0, pba=0x2000))
     plan = plan_msix_subsystem(result, board_error=None)
     context["msix_subsystem"] = plan.to_context()
     return result, plan
@@ -101,7 +101,7 @@ def test_context_builder_selects_separate_msix_bar_and_reports_its_unknown_fidel
     config = builder._build_bar_config(
         {"bars": bars},
         None,
-        msix_data=_msix(served=3, vectors=10, table=0, pba=0x2000),
+        msix_data=_msix(served=3, vectors=16, table=0, pba=0x2000),
     )
     assert [b["index"] for b in config["served_bars"]] == [0, 3]
     assert config["served_bar_fidelities"] == {
@@ -705,3 +705,17 @@ def test_separate_msix_bar_uses_the_served_aperture_policy(
     assert "BAR3 APERTURE ROUND-UP" in caplog.text
     if not stored:
         assert config["bar_models"][3]["size"] == 4096
+
+
+def test_msix_layout_the_ip_cannot_spell_is_not_advertised(caplog):
+    """10 vectors is 0xA, which the pcie_7x IP refuses: leave MSI-X out."""
+    context = _context()
+    result = _result(context, _msix(served=3, vectors=10, table=0, pba=0x2000))
+    plan = plan_msix_subsystem(result, board_error=None)
+    # The plan refuses, so the RTL and interrupt strategy leave MSI-X out too.
+    assert plan.present and not plan.generated
+    assert "MSIx_Table_Size=0xA needs a hex letter" in plan.reason
+    context["msix_subsystem"] = plan.to_context()
+    ip = donor_pcie_ip_config_from_result(result)
+    assert ip.msix_enabled is False
+    assert "MSIx_Table_Size=0xA" in caplog.text
