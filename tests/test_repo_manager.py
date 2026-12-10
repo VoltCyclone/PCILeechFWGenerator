@@ -141,3 +141,66 @@ def test_checkout_preferred_over_bundle(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(repo_manager, "_BUNDLED_PATH", bundled.resolve())
     monkeypatch.setattr(repo_manager, "_REPO_ROOT", tmp_path / "repo")
     assert repo_manager._get_voltcyclone_fpga_path() == checkout
+
+
+def _installed_package(tmp_path: Path, monkeypatch) -> Path:
+    """Look like a pip install: no checkout, package in site-packages."""
+    package = tmp_path / "site-packages" / "pcileechfwgenerator"
+    package.mkdir(parents=True)
+    monkeypatch.setattr(repo_manager, "_PACKAGE_ROOT", package)
+    monkeypatch.setattr(repo_manager, "_BUNDLED_PATH", package / "voltcyclone_fpga")
+    monkeypatch.setattr(repo_manager, "_is_container_env", lambda: False)
+    return package
+
+
+def test_installed_package_without_boards_says_reinstall(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A pip install has no clone to run git in, so don't tell it to."""
+    package = _installed_package(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        repo_manager, "SUBMODULE_PATH", package.parent / "lib" / "voltcyclone-fpga"
+    )
+    with pytest.raises(RuntimeError) as exc:
+        repo_manager.RepoManager.ensure_repo()
+    message = str(exc.value)
+    assert "This install has no board files" in message
+    assert "pip install --force-reinstall pcileechfwgenerator" in message
+    assert "Missing voltcyclone-fpga submodule" not in message
+
+
+def test_installed_package_with_partial_boards_says_reinstall(
+    tmp_path: Path, monkeypatch
+) -> None:
+    package = _installed_package(tmp_path, monkeypatch)
+    bundled = package / "voltcyclone_fpga"
+    (bundled / "CaptainDMA").mkdir(parents=True)
+    monkeypatch.setattr(repo_manager, "_BUNDLED_PATH", bundled.resolve())
+    monkeypatch.setattr(repo_manager, "SUBMODULE_PATH", bundled.resolve())
+    with pytest.raises(RuntimeError) as exc:
+        repo_manager.RepoManager.ensure_repo()
+    assert "pip install --force-reinstall" in str(exc.value)
+
+
+def test_source_checkout_without_submodule_says_git(
+    tmp_path: Path, monkeypatch
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "pyproject.toml").write_text("")
+    monkeypatch.setattr(repo_manager, "_PACKAGE_ROOT", repo / "src")
+    monkeypatch.setattr(repo_manager, "_is_container_env", lambda: False)
+    monkeypatch.setattr(
+        repo_manager, "SUBMODULE_PATH", repo / "lib" / "voltcyclone-fpga"
+    )
+    with pytest.raises(RuntimeError) as exc:
+        repo_manager.RepoManager.ensure_repo()
+    message = str(exc.value)
+    assert "Missing voltcyclone-fpga submodule" in message
+    assert "git submodule update --init --recursive" in message
+    assert "force-reinstall" not in message
+
+
+def test_running_tests_from_source_checkout() -> None:
+    """The real module sees this repo as a source checkout."""
+    assert repo_manager._is_source_checkout()

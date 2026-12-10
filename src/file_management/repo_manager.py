@@ -32,7 +32,29 @@ FT601_MMCM_XDC = "pcileech_ft601_mmcm.xdc"
 _CONTAINER_APP_ROOT = Path("/app")
 
 # Wheel installs carry the boards inside the package (see pyproject.toml).
-_BUNDLED_PATH = Path(__file__).resolve().parent.parent / "voltcyclone_fpga"
+_PACKAGE_ROOT = Path(__file__).resolve().parent.parent
+_BUNDLED_PATH = _PACKAGE_ROOT / "voltcyclone_fpga"
+
+# Board directories every complete board tree has.
+_REQUIRED_BOARD_DIRS = ("CaptainDMA", "EnigmaX1", "PCIeSquirrel")
+
+_SUBMODULE_FIX = "Remediation: git submodule update --init --recursive"
+
+# An installed package can't fix its board files with git: it has no checkout.
+_REINSTALL_FIX = (
+    "Remediation: reinstall the package in the same environment:\n"
+    "  pip install --force-reinstall pcileechfwgenerator\n"
+    "If you installed it from a git clone, run "
+    "'git submodule update --init --recursive' in the clone first."
+)
+
+
+def _is_source_checkout() -> bool:
+    """True when running from the repo's src/ tree, not an installed package."""
+    return (
+        _PACKAGE_ROOT.name == "src"
+        and (_PACKAGE_ROOT.parent / "pyproject.toml").is_file()
+    )
 
 
 def _resolve_repo_root() -> Path:
@@ -192,11 +214,20 @@ class RepoManager:
                         path=SUBMODULE_PATH,
                     )
                 )
+            if not _is_source_checkout():
+                raise RuntimeError(
+                    safe_format(
+                        "This install has no board files (expected at {path}).\n"
+                        "{fix}",
+                        path=_BUNDLED_PATH,
+                        fix=_REINSTALL_FIX,
+                    )
+                )
             raise RuntimeError(
                 safe_format(
-                    "Missing voltcyclone-fpga submodule at {path}.\n"
-                    "Remediation: git submodule update --init --recursive",
+                    "Missing voltcyclone-fpga submodule at {path}.\n{fix}",
                     path=SUBMODULE_PATH,
+                    fix=_SUBMODULE_FIX,
                 )
             )
 
@@ -214,23 +245,39 @@ class RepoManager:
                         path=SUBMODULE_PATH,
                     )
                 )
+            if _is_bundled(SUBMODULE_PATH):
+                raise RuntimeError(
+                    safe_format(
+                        "This install's board files at {path} are incomplete.\n"
+                        "{fix}",
+                        path=SUBMODULE_PATH,
+                        fix=_REINSTALL_FIX,
+                    )
+                )
             raise RuntimeError(
                 safe_format(
                     "voltcyclone-fpga at {path} is not a valid git repository.\n"
-                    "Remediation: git submodule update --init --recursive",
+                    "{fix}",
                     path=SUBMODULE_PATH,
+                    fix=_SUBMODULE_FIX,
                 )
             )
 
         # Minimal required directories (validated again for explicit error)
-        required_dirs = ["CaptainDMA", "EnigmaX1", "PCIeSquirrel"]
-        missing = [d for d in required_dirs if not (SUBMODULE_PATH / d).exists()]
+        missing = [
+            d for d in _REQUIRED_BOARD_DIRS if not (SUBMODULE_PATH / d).exists()
+        ]
         if missing:
             raise RuntimeError(
                 safe_format(
-                    "voltcyclone-fpga submodule incomplete; missing: {missing}.\n"
-                    "Remediation: git submodule update --init --recursive",
+                    "voltcyclone-fpga board files incomplete; missing: {missing}.\n"
+                    "{fix}",
                     missing=", ".join(missing),
+                    fix=(
+                        _REINSTALL_FIX
+                        if _is_bundled(SUBMODULE_PATH)
+                        else _SUBMODULE_FIX
+                    ),
                 )
             )
 
@@ -413,8 +460,7 @@ class RepoManager:
         # Container images and wheel installs carry no .git; check content.
         if _is_container_env() or _is_bundled(path):
             # Validate by checking for required board directories
-            required_dirs = ["CaptainDMA", "EnigmaX1", "PCIeSquirrel"]
-            if all((path / d).exists() for d in required_dirs):
+            if all((path / d).exists() for d in _REQUIRED_BOARD_DIRS):
                 log_debug_safe(
                     _logger,
                     "voltcyclone-fpga validated by content (no .git required)",
