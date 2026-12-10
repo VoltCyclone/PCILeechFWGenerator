@@ -18,7 +18,7 @@ def test_explicit_offline_build_parser(tmp_path):
             "--from-capture",
             str(tmp_path),
             "--board",
-            "pcileech_75t484_x1",
+            "pcileech_35t484_x1",
             "--templates-only",
             "--local",
         ]
@@ -110,7 +110,7 @@ def test_offline_render_without_any_hardware_access(tmp_path, monkeypatch, legac
         monkeypatch.setenv(key, str(source / name))
         source_args = ["--host-context-only", "--profile", "0", "--bdf", "0000:03:00.0"]
     args = parse_args(
-        [*source_args, "--board", "pcileech_75t484_x1", "--output", str(output)]
+        [*source_args, "--board", "pcileech_35t484_x1", "--output", str(output)]
     )
     config = ConfigurationManager().create_from_args(args)
     if legacy:
@@ -384,7 +384,7 @@ def test_capture_cli_validate_import_and_offline_build_skip_host_checks(
             "--from-capture",
             str(target),
             "--board",
-            "pcileech_75t484_x1",
+            "pcileech_35t484_x1",
             "--templates-only",
             "--accept-offline-risk",
             "--output",
@@ -420,7 +420,7 @@ def test_conflicting_offline_options_fail_before_output(tmp_path, monkeypatch, e
             "--from-capture",
             str(source),
             "--board",
-            "pcileech_75t484_x1",
+            "pcileech_35t484_x1",
             "--templates-only",
             *extra,
         ]
@@ -503,7 +503,7 @@ def test_render_preflight_preserves_input_and_creates_no_output(
         "--from-capture",
         str(source),
         "--board",
-        "pcileech_75t484_x1",
+        "pcileech_35t484_x1",
         "--output",
         str(output),
         *extra,
@@ -551,7 +551,7 @@ def test_container_offline_capture_is_read_only_and_uses_real_parser(
             "--bdf",
             "0000:03:00.0",
             "--board",
-            "pcileech_75t484_x1",
+            "pcileech_35t484_x1",
             "--templates-only",
             "--container-mode",
             "container",
@@ -597,7 +597,7 @@ def _reuse_build(tmp_path, monkeypatch, sysfs_config):
             "--bdf",
             "0000:03:00.0",
             "--board",
-            "pcileech_75t484_x1",
+            "pcileech_35t484_x1",
             "--datastore",
             str(datastore),
             "--templates-only",
@@ -654,7 +654,7 @@ def test_host_collect_only_existing_capture(tmp_path, monkeypatch, state, messag
             "--bdf",
             bdf,
             "--board",
-            "pcileech_75t484_x1",
+            "pcileech_35t484_x1",
             "--datastore",
             str(datastore),
             "--host-collect-only",
@@ -902,7 +902,7 @@ def _container_render(tmp_path, monkeypatch, **fixture):
             "--bdf",
             "0000:03:00.0",
             "--board",
-            "pcileech_75t484_x1",
+            "pcileech_35t484_x1",
             "--output",
             str(output),
             "--profile",
@@ -1068,7 +1068,7 @@ def _local_args(datastore, output, *extra):
             "--bdf",
             "0000:03:00.0",
             "--board",
-            "pcileech_75t484_x1",
+            "pcileech_35t484_x1",
             "--datastore",
             str(datastore),
             "--output",
@@ -1166,7 +1166,7 @@ def _local_builder(tmp_path, datastore, **overrides):
 
     values = dict(
         bdf="0000:03:00.0",
-        board="pcileech_75t484_x1",
+        board="pcileech_35t484_x1",
         output_dir=tmp_path / "out",
         enable_profiling=False,
         capture_dir=datastore,

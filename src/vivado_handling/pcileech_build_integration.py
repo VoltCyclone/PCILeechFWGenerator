@@ -38,16 +38,16 @@ from .ip_build_contract import (
     VERIFY_PCIE_CONTRACT_TCL,
     hdl_connects_err_reporting,
 )
-from .timing_hooks import (
-    GENERATOR_HOOKS_DIR,
-    PHYS_OPT_PRE_HOOK,
-    REPLICATE_NEAR_CRITICAL_NETS_TCL,
-)
 from .memory_ip_contract import (
     CAPTURE_MEMORY_CONTRACT_TCL,
     RESTORE_MEMORY_CONTRACT_TCL,
 )
 from .requester_plan import PLAN_FILES, PLAN_TCL, REQUESTER_SOURCE
+from .timing_hooks import (
+    GENERATOR_HOOKS_DIR,
+    PHYS_OPT_PRE_HOOK,
+    REPLICATE_NEAR_CRITICAL_NETS_TCL,
+)
 
 logger = get_logger(__name__)
 
@@ -80,7 +80,12 @@ CDC_CHECK_BOARD_PATH = "sim/cdc/check_cdc.tcl"
 # unknown checker is not staged, so the stricter blanket gate applies.
 QUALIFIED_CDC_CHECKER_SHA256 = {
     "pcileech_100t484_x1": (
-        "ec6612fbe550fee2dc5bbb1947b9b2d8adc4a2afd81031abec9fba187ad104c2"
+        "dd0c6168fee12f5263e9465874be04c004d3982e90b5df00e89ed070e295bb10"
+    ),
+    # A copy of the 100T board (voltcyclone-fpga
+    # CaptainDMA/75t484_x1/check_100t_sync.py): the same checker, renamed.
+    "pcileech_75t484_x1": (
+        "2a369c8b534a64e2ba6b213efd7db142eee6856a03007314854179334b4ceacd"
     ),
 }
 IMPL_HOOK_STEPS = {

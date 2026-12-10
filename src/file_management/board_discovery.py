@@ -77,6 +77,10 @@ class BoardDiscovery:
             "dir": "CaptainDMA/75t484_x1",
             "fpga_part": "xc7a75tfgg484-2",
             "max_lanes": 1,
+            # The -2 part could run Gen2, but the board is a copy of the 100T
+            # design and its requester startup qualification and timing/CDC
+            # evidence are Gen1. A Gen2 donor therefore enumerates at Gen1.
+            "pcie_link_speed": "2.5_GT/s",
         },
         "pcileech_35t484_x1": {
             "dir": "CaptainDMA/35t484_x1",

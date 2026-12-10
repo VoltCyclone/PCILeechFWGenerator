@@ -91,18 +91,10 @@ def test_publication_refuses_unqualified_transform_or_false_runtime_claim(
 
 def test_qualified_transition_keeps_model_proof_separate_from_runtime(tmp_path):
     from pcileechfwgenerator.device_clone.requester_tracking import (
-        QUALIFIED_STARTUP_MODEL_SHA256,
-        QUALIFIED_STARTUP_SOURCE_SHA256,
-        RequesterStartupQualification,
+        startup_qualification_for,
     )
 
-    qualification = RequesterStartupQualification(
-        qualification_id="captaindma100t-gen1-abcd-drp64-v1",
-        scope="controller_model_only",
-        board="pcileech_100t484_x1",
-        source_sha256=dict(QUALIFIED_STARTUP_SOURCE_SHA256),
-        model_evidence_sha256=dict(QUALIFIED_STARTUP_MODEL_SHA256),
-    )
+    qualification = startup_qualification_for("pcileech_100t484_x1")
     script = fixture(
         tmp_path, initial=False, qualification=qualification.model_dump(mode="json")
     )

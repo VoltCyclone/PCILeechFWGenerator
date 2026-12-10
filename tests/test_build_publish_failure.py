@@ -8,8 +8,7 @@ import pytest
 from pcileechfwgenerator import telemetry
 from pcileechfwgenerator.exceptions import BuildPublishError, VivadoIntegrationError
 from pcileechfwgenerator.vivado_handling import pcileech_build_integration as pbi
-from pcileechfwgenerator.vivado_handling import vivado_error_reporter
-from pcileechfwgenerator.vivado_handling import vivado_runner
+from pcileechfwgenerator.vivado_handling import vivado_error_reporter, vivado_runner
 from pcileechfwgenerator.vivado_handling.build_evidence import (
     record_build_success,
     write_build_manifest,
@@ -78,18 +77,12 @@ def test_unexpected_script_traceback_reports_its_final_line(tmp_path):
 def test_qualified_plan_on_other_vivado_names_the_scope_gate(tmp_path):
     """Hypothesis (b): reached only if the Tcl version guard did not run."""
     from pcileechfwgenerator.device_clone.requester_tracking import (
-        QUALIFIED_STARTUP_MODEL_SHA256,
-        QUALIFIED_STARTUP_SOURCE_SHA256,
-        RequesterStartupQualification,
+        startup_qualification_for,
     )
 
-    qualification = RequesterStartupQualification(
-        qualification_id="captaindma100t-gen1-abcd-drp64-v1",
-        scope="controller_model_only",
-        board="pcileech_100t484_x1",
-        source_sha256=dict(QUALIFIED_STARTUP_SOURCE_SHA256),
-        model_evidence_sha256=dict(QUALIFIED_STARTUP_MODEL_SHA256),
-    ).model_dump(mode="json")
+    qualification = startup_qualification_for("pcileech_100t484_x1").model_dump(
+        mode="json"
+    )
     policy = {
         "cpl_timeout_ranges": "ABCD",
         "cpl_timeout_disable_supported": True,
@@ -247,26 +240,17 @@ def test_runner_passes_the_vivado_timeout(tmp_path, monkeypatch):
 
 def test_requester_version_gate_says_what_to_install():
     from pcileechfwgenerator.device_clone.requester_tracking import (
-        QUALIFIED_STARTUP_MODEL_SHA256,
-        QUALIFIED_STARTUP_SOURCE_SHA256,
-        RequesterStartupQualification,
+        startup_qualification_for,
     )
     from pcileechfwgenerator.vivado_handling.requester_qualification import (
         startup_qualification_guard_tcl,
     )
 
-    qualification = RequesterStartupQualification(
-        qualification_id="captaindma100t-gen1-abcd-drp64-v1",
-        scope="controller_model_only",
-        board="pcileech_100t484_x1",
-        source_sha256=dict(QUALIFIED_STARTUP_SOURCE_SHA256),
-        model_evidence_sha256=dict(QUALIFIED_STARTUP_MODEL_SHA256),
-    )
+    qualification = startup_qualification_for("pcileech_100t484_x1")
     tcl = startup_qualification_guard_tcl(qualification, ip_variable="$ip")
     # The found version is interpolated, and the gate classifier still matches.
     assert "Unqualified requester Vivado version [version -short]:" in tcl
     assert "Build with Vivado 2026.1." in tcl
-
 
 
 def test_missing_vivado_binary_reports_the_launch_error(tmp_path):

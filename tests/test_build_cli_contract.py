@@ -283,10 +283,10 @@ def test_context_records_fallback_mode(opted, mode):
 def test_full_build_refuses_board_without_qualified_cdc(extra, refused):
     """Only Stage 3 needs a qualified CDC check; earlier stages stay allowed."""
     args = pcileech.create_parser().parse_args(
-        ["build", "--bdf", "0000:03:00.0", "--board", "pcileech_75t484_x1", *extra]
+        ["build", "--bdf", "0000:03:00.0", "--board", "pcileech_35t484_x1", *extra]
     )
     if refused:
-        with pytest.raises(ValueError, match="pcileech_75t484_x1 cannot produce"):
+        with pytest.raises(ValueError, match="pcileech_35t484_x1 cannot produce"):
             pcileech.validate_build_options(args)
     else:
         pcileech.validate_build_options(args)

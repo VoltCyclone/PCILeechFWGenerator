@@ -38,7 +38,7 @@ def qualified(tmp_path, monkeypatch):
         data = f"module fixture_{i}; endmodule\n".encode()
         (tmp_path / "src" / name).write_bytes(data)
         hashes[name] = hashlib.sha256(data).hexdigest()
-    monkeypatch.setattr(models, "QUALIFIED_STARTUP_SOURCE_SHA256", hashes)
+    monkeypatch.setitem(models.QUALIFIED_STARTUP_SOURCES, BOARD, hashes)
     sources = (*names, "pcileech_req_gate.sv")
     result = {
         "template_context": {
