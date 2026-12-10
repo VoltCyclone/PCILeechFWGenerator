@@ -67,3 +67,22 @@ def test_flash_fpga_file_not_found(monkeypatch, tmp_path):
     )
     with pytest.raises(SystemExit):
         flash_fpga.main()
+
+
+def test_flash_firmware_missing_usbloader_explains_other_boards(
+    monkeypatch, tmp_path, capsys
+):
+    from pcileechfwgenerator.cli.flash import UsbloaderNotFoundError, flash_firmware
+
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    firmware = tmp_path / "pcileech_top.bit"
+
+    with pytest.raises(UsbloaderNotFoundError) as excinfo:
+        flash_firmware(firmware)
+
+    # The exception text lands in error reports, so it must not carry the path.
+    assert str(tmp_path) not in str(excinfo.value)
+    err = capsys.readouterr().err
+    assert "LambdaConcept" in err
+    assert "vendor's own tool" in err
+    assert str(firmware) in err

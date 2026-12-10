@@ -19,6 +19,32 @@ from ..string_utils import log_info_safe, safe_format
 
 logger = get_logger(__name__)
 
+USBLOADER_DOCS_URL = "https://docs.lambdaconcept.com/screamer/programming.html"
+
+
+class UsbloaderNotFoundError(RuntimeError):
+    """``usbloader`` is not on PATH, so ``pcileech flash`` cannot run."""
+
+
+def usbloader_missing_message(firmware: "Path | None" = None) -> str:
+    """Explain what to do when ``usbloader`` is missing.
+
+    Most users who hit this own a board that usbloader doesn't flash, so say
+    which boards it is for before telling anyone to install it.
+    """
+    target = f" ({firmware})" if firmware is not None else ""
+    return (
+        "usbloader was not found in PATH.\n"
+        "  - `pcileech flash` only flashes LambdaConcept boards (Squirrel, "
+        "Screamer) through usbloader.\n"
+        "  - Other boards, such as CaptainDMA or ZDMA, are flashed with the "
+        f"vendor's own tool: load the generated bitstream{target} with it. "
+        "You don't need usbloader.\n"
+        f"  - For a LambdaConcept board, install usbloader ({USBLOADER_DOCS_URL}). "
+        "sudo uses its own PATH, so put usbloader somewhere root can find it, "
+        "such as /usr/local/bin."
+    )
+
 
 def list_usb_devices() -> List[Tuple[str, str]]:
     """Return list of USB devices as (vid:pid, description) tuples.
@@ -91,9 +117,10 @@ def flash_firmware(bin_path: Path) -> None:
     logger.info("Starting firmware flash process")
 
     if shutil.which("usbloader") is None:
-        error_msg = "usbloader not found in PATH — install λConcept usbloader first"
-        logger.error(error_msg)
-        raise RuntimeError(error_msg)
+        print(usbloader_missing_message(bin_path), file=sys.stderr)
+        # The exception text goes into error reports: keep it short and
+        # free of paths.
+        raise UsbloaderNotFoundError("usbloader not found in PATH")
 
     if not bin_path.exists():
         error_msg = f"Firmware file not found: {bin_path}"

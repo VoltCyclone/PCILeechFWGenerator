@@ -1,0 +1,23 @@
+| Design Timing Summary
+| ---------------------
+------------------------------------------------------------------------------------------------
+
+    WNS(ns)      TNS(ns)  TNS Failing Endpoints  TNS Total Endpoints      WHS(ns)      THS(ns)  THS Failing Endpoints  THS Total Endpoints     WPWS(ns)     TPWS(ns)  TPWS Failing Endpoints  TPWS Total Endpoints  
+    -------      -------  ---------------------  -------------------      -------      -------  ---------------------  -------------------     --------     --------  ----------------------  --------------------  
+      0.316        0.000                      0                57347        0.017        0.000                      0                56805        0.036        0.000                       0                 16929  
+
+
+
+| Intra Clock Table
+| -----------------
+------------------------------------------------------------------------------------------------
+
+Clock               WNS(ns)      TNS(ns)  TNS Failing Endpoints  TNS Total Endpoints      WHS(ns)      THS(ns)  THS Failing Endpoints  THS Total Endpoints     WPWS(ns)     TPWS(ns)  TPWS Failing Endpoints  TPWS Total Endpoints  
+-----               -------      -------  ---------------------  -------------------      -------      -------  ---------------------  -------------------     --------     --------  ----------------------  --------------------  
+net_ft601_clk                                                                                                                                                     3.000        0.000                       0                     1  
+  clk_125mhz          3.483        0.000                      0                  938        0.083        0.000                      0                  938        0.036        0.000                       0                   438  
+  userclk1            1.640        0.000                      0                27942        0.017        0.000                      0                27942        0.547        0.000                       0                  9444  
+
+
+| Inter Clock Table
+

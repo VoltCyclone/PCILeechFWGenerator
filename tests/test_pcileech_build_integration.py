@@ -431,7 +431,11 @@ def test_create_unified_build_script(staged):
         {f"src/{n}" for n in manifest["sources"]}
         | {f"ip/{n}" for n in manifest["ip"]["xci"] + manifest["ip"]["memories"]}
         | {f"constraints/{n}" for n in manifest["constraints"]}
-        | {DONOR_IP_OVERRIDE_NAME, "build_all.tcl"}
+        | {
+            DONOR_IP_OVERRIDE_NAME,
+            "build_all.tcl",
+            "generator_hooks/phys_opt_design_pre.tcl",
+        }
     )
     assert recorded == expected
     verify_build_manifest(script)
@@ -512,3 +516,23 @@ def test_postroute_checkpoint_is_qualified_before_bitstream(staged):
     assert enable < optimize < quality < publish
     assert "phys_opt_design (Post-Route) Complete" in script
     assert "STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE Explore" in script
+
+
+def test_near_critical_net_replication_hooks_post_place_phys_opt(staged):
+    """The generator hook is written and runs before post-place phys_opt."""
+    from pcileechfwgenerator.vivado_handling.timing_hooks import (
+        REPLICATE_NEAR_CRITICAL_NETS_TCL,
+    )
+
+    out, _, _ = staged
+    script_path = _integration(out).create_unified_build_script(BOARD)
+    script = script_path.read_text()
+    hook = script_path.parent / "generator_hooks" / "phys_opt_design_pre.tcl"
+    assert hook.read_text() == REPLICATE_NEAR_CRITICAL_NETS_TCL
+    enable = script.index("set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true")
+    attach = script.index(
+        "set_property STEPS.PHYS_OPT_DESIGN.TCL.PRE "
+        '[file normalize "generator_hooks/phys_opt_design_pre.tcl"]'
+    )
+    launch = script.index("launch_runs impl_1")
+    assert enable < attach < launch

@@ -20,7 +20,16 @@ BOARD = "pcileech_35t325_x1"
 # A sourced Tcl failure prints its expanded result before the Tcl stack.
 # The # echo and the quoted stack command must not count as additional errors.
 GATE_LOGS = [
-    ("timing", "Routed timing summary did not pass all checks, including pulse width"),
+    (
+        "timing",
+        "Routed timing summary failed: setup (clk_pcie -> clk_pcie); "
+        "see reports/timing_summary.rpt",
+    ),
+    (
+        "timing",
+        "Routed timing summary failed: pulse width or another non-path check; "
+        "see reports/timing_summary.rpt",
+    ),
     ("timing", "No min timing paths; cannot qualify this build"),
     ("timing", "Routed max timing failed: slack=-0.25"),
     (
@@ -276,3 +285,125 @@ def test_failure_message_scrubs_donor_values(tmp_path, line, expected):
     diagnostics = _diagnostics(log)
     assert diagnostics.failure_message().endswith(expected)
     assert diagnostics.errors[0].message in line
+
+
+CDC_REPORT = """CDC Report
+
+ID      Severity  Count  Description
+------  --------  -----  -------------------------------------------------------
+CDC-1   Critical   2411  1-bit unknown CDC circuitry
+CDC-3   Info         18  1-bit synchronized with ASYNC_REG property
+CDC-10  Critical     87  Combinational logic detected before a synchronizer
+
+Source Clock: net_clk
+Destination Clock: userclk1
+CDC Type: No Common Primary Clock
+
+Row  ID      Severity  Description                    Depth  Exception   Source (From)  Destination (To)
+---  ------  --------  -----------------------------  -----  ----------  -------------  ----------------
+  1  CDC-10  Critical  Combinational logic detected       2  False Path  a_reg/C        b_reg/D
+
+Source Clock: userclk1
+Destination Clock: net_clk
+CDC Type: No Common Primary Clock
+
+Row  ID      Severity  Description                    Depth  Exception   Source (From)  Destination (To)
+---  ------  --------  -----------------------------  -----  ----------  -------------  ----------------
+  1  CDC-3   Info      1-bit synchronized                 2              c_reg/C        d_reg/D
+  2  CDC-1   Critical  1-bit unknown CDC circuitry        0              secret_reg/C   e_reg/D
+"""
+
+
+def test_cdc_report_keeps_rules_and_clocks_not_cells(tmp_path):
+    """Critical rules and their clock pairs; unexcepted pairs first, no cells."""
+    from pcileechfwgenerator.vivado_handling.vivado_diagnostics import _cdc_report
+
+    path = tmp_path / "cdc.rpt"
+    path.write_text(CDC_REPORT)
+    report = _cdc_report(path, None)
+    assert report == {
+        "rules": {"CDC-1": 2411, "CDC-10": 87},
+        "clock_pairs": [
+            {
+                "from": "userclk1",
+                "to": "net_clk",
+                "rules": ["CDC-1"],
+                "excepted": False,
+            },
+            {
+                "from": "net_clk",
+                "to": "userclk1",
+                "rules": ["CDC-10"],
+                "excepted": True,
+            },
+        ],
+    }
+    assert "secret_reg" not in str(report)
+
+
+def test_cdc_report_absent_or_clean(tmp_path):
+    """No report, or no critical rows, gives None."""
+    from pcileechfwgenerator.vivado_handling.vivado_diagnostics import _cdc_report
+
+    assert _cdc_report(tmp_path / "missing.rpt", None) is None
+    clean = tmp_path / "cdc.rpt"
+    clean.write_text("CDC-3   Info         18  1-bit synchronized\n")
+    assert _cdc_report(clean, None) is None
+
+
+def test_timing_report_keeps_slack_per_clock():
+    """Setup, hold and pulse-width slack per clock; blank checks are None."""
+    from pathlib import Path
+
+    from pcileechfwgenerator.vivado_handling.vivado_diagnostics import _timing_report
+
+    path = Path(__file__).parent / "data" / "timing_summary_clocks.rpt"
+    assert _timing_report(path, None) == {
+        "wns_ns": 0.316,
+        "tns_ns": 0.0,
+        "failing_endpoints": 0,
+        "clocks": [
+            {"clock": "net_ft601_clk", "wns_ns": None, "whs_ns": None, "wpws_ns": 3.0},
+            {"clock": "clk_125mhz", "wns_ns": 3.483, "whs_ns": 0.083, "wpws_ns": 0.036},
+            {"clock": "userclk1", "wns_ns": 1.64, "whs_ns": 0.017, "wpws_ns": 0.547},
+        ],
+    }
+
+
+def test_timing_report_without_clock_table(tmp_path):
+    """Older or truncated reports still give the design summary."""
+    from pathlib import Path
+
+    from pcileechfwgenerator.vivado_handling.vivado_diagnostics import _timing_report
+
+    text = (Path(__file__).parent / "data" / "timing_summary_clocks.rpt").read_text()
+    path = tmp_path / "timing_summary.rpt"
+    path.write_text(text.split("| Intra Clock Table")[0])
+    assert "clocks" not in _timing_report(path, None)
+
+
+def test_timing_report_reads_wns_next_to_the_longest_clock_name(tmp_path):
+    """A clock name filling its column must not bleed into the WNS value."""
+    from pathlib import Path
+
+    from pcileechfwgenerator.vivado_handling.vivado_diagnostics import _timing_report
+
+    lines = (
+        (Path(__file__).parent / "data" / "timing_summary_clocks.rpt")
+        .read_text()
+        .splitlines()
+    )
+    header = next(line for line in lines if line.startswith("Clock "))
+    column = header.index("WNS(ns)")
+    lines = [
+        "c" * (column - 1) + " " + line[column:] if "userclk1" in line else line
+        for line in lines
+    ]
+    path = tmp_path / "timing_summary.rpt"
+    path.write_text("\n".join(lines) + "\n")
+    assert _timing_report(path, None)["clocks"][-1] == {
+        "clock": "c" * (column - 1),
+        "wns_ns": 1.64,
+        "whs_ns": 0.017,
+        "wpws_ns": 0.547,
+    }

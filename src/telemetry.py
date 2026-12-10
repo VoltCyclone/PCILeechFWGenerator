@@ -919,13 +919,18 @@ def _vivado_report(
                 "tns_ns": tns,
                 "failing_endpoints": _clamp_count(endpoints, 10000000),
             }
+            clocks = _timing_clocks(diagnostics.timing.get("clocks"))
+            if clocks:
+                # Optional: added in 0.24.3, and the Worker accepts reports
+                # without it.
+                timing["clocks"] = clocks
     utilization = None
     if diagnostics.utilization is not None:
         utilization = {
             key: _clamp_float(diagnostics.utilization.get(key), 0, 1000)
             for key in ("lut_pct", "ff_pct", "bram_pct", "dsp_pct")
         }
-    return {
+    report = {
         "exit_code": _bounded_int(diagnostics.exit_code, -1, 255),
         "timed_out": diagnostics.timed_out is True,
         "last_step": (
@@ -965,6 +970,84 @@ def _vivado_report(
         "timing": timing,
         "utilization": utilization,
     }
+    cdc = _vivado_cdc(diagnostics.cdc)
+    if cdc is not None:
+        # Optional: added in 0.24.3, and the Worker accepts reports without it.
+        report["cdc"] = cdc
+    return report
+
+
+def _timing_clocks(value: Any) -> list[dict[str, Any]]:
+    """Re-check per-clock slack: known clock names and bounded numbers only."""
+    from .vivado_handling.vivado_diagnostics import CLOCK_NAME, MAX_TIMING_CLOCKS
+
+    if not isinstance(value, list):
+        return []
+    clocks = []
+    for entry in value[:MAX_TIMING_CLOCKS]:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("clock")
+        if not isinstance(name, str) or not CLOCK_NAME.fullmatch(name):
+            continue
+        clocks.append(
+            {
+                "clock": name,
+                **{
+                    key: _clamp_float(entry.get(key), -1000, 1000)
+                    for key in ("wns_ns", "whs_ns", "wpws_ns")
+                },
+            }
+        )
+    return clocks
+
+
+def _vivado_cdc(value: Any) -> dict[str, Any] | None:
+    """Re-check the CDC summary: rule IDs, counts and clock names only."""
+    from .vivado_handling.vivado_diagnostics import (
+        CDC_CLOCK,
+        CDC_RULE,
+        MAX_CDC_CLOCK_PAIRS,
+        MAX_CDC_RULES,
+    )
+
+    if not isinstance(value, dict) or not isinstance(value.get("rules"), dict):
+        return None
+    rules = {
+        rule: _clamp_count(count, 10000000, 1)
+        for rule, count in list(value["rules"].items())[:MAX_CDC_RULES]
+        if isinstance(rule, str) and CDC_RULE.fullmatch(rule) and type(count) is int
+    }
+    if not rules:
+        return None
+    pairs = []
+    for pair in value.get("clock_pairs") or []:
+        if len(pairs) == MAX_CDC_CLOCK_PAIRS:
+            break
+        if not isinstance(pair, dict):
+            continue
+        src, dst, ids = pair.get("from"), pair.get("to"), pair.get("rules")
+        if not (
+            isinstance(src, str)
+            and isinstance(dst, str)
+            and CDC_CLOCK.fullmatch(src)
+            and CDC_CLOCK.fullmatch(dst)
+            and isinstance(ids, list)
+        ):
+            continue
+        ids = sorted(
+            {i for i in ids if isinstance(i, str) and CDC_RULE.fullmatch(i)}
+        )[:MAX_CDC_RULES]
+        if ids:
+            pairs.append(
+                {
+                    "from": src,
+                    "to": dst,
+                    "rules": ids,
+                    "excepted": pair.get("excepted") is True,
+                }
+            )
+    return {"rules": rules, "clock_pairs": pairs}
 
 
 def _report_context() -> dict[str, Any]:

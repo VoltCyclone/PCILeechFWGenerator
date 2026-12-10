@@ -189,7 +189,7 @@ Board coverage and limits are in [MSI-X and Requester Support](https://pcileechf
 | `No module named 'textual'` | `pip install "pcileechfwgenerator[tui]"` |
 | Permission denied, or VFIO errors | Run through `pcileech-sudo`, and run `sudo modprobe vfio vfio-pci` |
 | Vivado says no valid license was found | Generate a free license for 2026.1+, or use Vivado 2025.2 |
-| `usbloader not found in PATH` | Install λConcept `usbloader`, or flash the `.bit` with your board's own tool |
+| `usbloader not found in PATH` | `pcileech flash` is only for LambdaConcept boards. Flash any other board (CaptainDMA, ZDMA, ...) by loading the `.bit` in its vendor's tool. For a LambdaConcept board, install `usbloader` somewhere root's PATH can find it, such as `/usr/local/bin` |
 | "No boards available" in a source checkout | `git submodule update --init --recursive` |
 | TUI refuses an older saved profile | Open the profile, reset the settings it lists to their defaults, and save |
 

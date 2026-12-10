@@ -33,8 +33,15 @@ from ..utils.file_manifest import FileManifestTracker
 from .build_evidence import build_quality_tcl, write_build_manifest
 from .ip_build_contract import (
     CAPTURE_PCIE_CONTRACT_TCL,
+    REQUIRE_ERR_REPORTING_IF_TCL,
     RESTORE_PCIE_CONTRACT_TCL,
     VERIFY_PCIE_CONTRACT_TCL,
+    hdl_connects_err_reporting,
+)
+from .timing_hooks import (
+    GENERATOR_HOOKS_DIR,
+    PHYS_OPT_PRE_HOOK,
+    REPLICATE_NEAR_CRITICAL_NETS_TCL,
 )
 from .memory_ip_contract import (
     CAPTURE_MEMORY_CONTRACT_TCL,
@@ -955,6 +962,8 @@ puts "Adding source files..."
         )
         script_content += CAPTURE_MEMORY_CONTRACT_TCL
         script_content += CAPTURE_PCIE_CONTRACT_TCL
+        if hdl_connects_err_reporting(Path(p) for p in build_env["src_files"]):
+            script_content += REQUIRE_ERR_REPORTING_IF_TCL
         link_speed = board_config.get("pcie_link_speed")
         if link_speed is not None:
             if link_speed not in ("2.5_GT/s", "5.0_GT/s"):
@@ -1164,6 +1173,8 @@ if {{[get_property PROGRESS [get_runs synth_1]] != "100%"}} {{
 
 # Run implementation
 puts "Running implementation with $RUN_JOBS job(s)..."
+set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
+set_property STEPS.PHYS_OPT_DESIGN.TCL.PRE [file normalize "{phys_opt_pre_hook}"] [get_runs impl_1]
 set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
 set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE Explore [get_runs impl_1]
 launch_runs impl_1 -to_step {{phys_opt_design (Post-Route)}} -jobs $RUN_JOBS
@@ -1200,7 +1211,12 @@ puts "Bitstream location: $OUTPUT_DIR/$BITSTREAM_NAME"
 """,
             quality_checks=build_quality_tcl(board_cdc_check=bool(cdc_inputs)),
             run_jobs=jobs_tcl,
+            phys_opt_pre_hook=f"{GENERATOR_HOOKS_DIR}/{PHYS_OPT_PRE_HOOK}",
         )
+        hooks_dir = build_env["output_dir"] / GENERATOR_HOOKS_DIR
+        hooks_dir.mkdir(parents=True, exist_ok=True)
+        generator_hook = hooks_dir / PHYS_OPT_PRE_HOOK
+        generator_hook.write_text(REPLICATE_NEAR_CRITICAL_NETS_TCL)
         script_path.write_text(script_content)
         write_build_manifest(
             board_output_dir,
@@ -1214,6 +1230,7 @@ puts "Bitstream location: $OUTPUT_DIR/$BITSTREAM_NAME"
                 *requester_inputs,
                 *hook_inputs,
                 *cdc_inputs,
+                generator_hook,
                 script_path,
             ],
         )
