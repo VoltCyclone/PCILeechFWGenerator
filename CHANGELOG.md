@@ -7,11 +7,21 @@ from conventional-commit messages by git-cliff.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.24.5] - 2026-12-10
+
+### Features
+
+- Qualify the CaptainDMA 75T for requester startup and CDC ([#738](https://github.com/voltcyclone/PCILeechFWGenerator/pull/738)) (a591949)
+
 ## [0.24.4] - 2026-12-10
 
 ### Bug Fixes
 
 - Write the MSI-X layout in hex for pcie_7x; refuse boards without qualified CDC at startup ([#737](https://github.com/voltcyclone/PCILeechFWGenerator/pull/737)) (6386451)
+
+### Documentation
+
+- Release v0.24.4 *(changelog)* (13030bd)
 
 ## [0.24.3] - 2026-12-10
 
