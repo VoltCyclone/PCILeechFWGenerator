@@ -324,8 +324,18 @@ def test_cdc_report_keeps_rules_and_clocks_not_cells(tmp_path):
     assert report == {
         "rules": {"CDC-1": 2411, "CDC-10": 87},
         "clock_pairs": [
-            {"from": "userclk1", "to": "net_clk", "rules": ["CDC-1"], "excepted": False},
-            {"from": "net_clk", "to": "userclk1", "rules": ["CDC-10"], "excepted": True},
+            {
+                "from": "userclk1",
+                "to": "net_clk",
+                "rules": ["CDC-1"],
+                "excepted": False,
+            },
+            {
+                "from": "net_clk",
+                "to": "userclk1",
+                "rules": ["CDC-10"],
+                "excepted": True,
+            },
         ],
     }
     assert "secret_reg" not in str(report)
@@ -339,3 +349,34 @@ def test_cdc_report_absent_or_clean(tmp_path):
     clean = tmp_path / "cdc.rpt"
     clean.write_text("CDC-3   Info         18  1-bit synchronized\n")
     assert _cdc_report(clean, None) is None
+
+
+def test_timing_report_keeps_slack_per_clock():
+    """Setup, hold and pulse-width slack per clock; blank checks are None."""
+    from pathlib import Path
+
+    from pcileechfwgenerator.vivado_handling.vivado_diagnostics import _timing_report
+
+    path = Path(__file__).parent / "data" / "timing_summary_clocks.rpt"
+    assert _timing_report(path, None) == {
+        "wns_ns": 0.316,
+        "tns_ns": 0.0,
+        "failing_endpoints": 0,
+        "clocks": [
+            {"clock": "net_ft601_clk", "wns_ns": None, "whs_ns": None, "wpws_ns": 3.0},
+            {"clock": "clk_125mhz", "wns_ns": 3.483, "whs_ns": 0.083, "wpws_ns": 0.036},
+            {"clock": "userclk1", "wns_ns": 1.64, "whs_ns": 0.017, "wpws_ns": 0.547},
+        ],
+    }
+
+
+def test_timing_report_without_clock_table(tmp_path):
+    """Older or truncated reports still give the design summary."""
+    from pathlib import Path
+
+    from pcileechfwgenerator.vivado_handling.vivado_diagnostics import _timing_report
+
+    text = (Path(__file__).parent / "data" / "timing_summary_clocks.rpt").read_text()
+    path = tmp_path / "timing_summary.rpt"
+    path.write_text(text.split("| Intra Clock Table")[0])
+    assert "clocks" not in _timing_report(path, None)

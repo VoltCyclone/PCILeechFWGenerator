@@ -1023,3 +1023,61 @@ def test_vivado_report_carries_cdc_rules_and_clock_pairs():
 def test_vivado_report_omits_cdc_without_valid_rules(cdc):
     """Older Workers reject unknown keys, so cdc is sent only with content."""
     assert "cdc" not in _cdc_report_for(cdc)
+
+
+def _timing_report_for(timing):
+    from pcileechfwgenerator.vivado_handling.vivado_diagnostics import (
+        VivadoDiagnostics,
+    )
+    from pcileechfwgenerator.vivado_handling.vivado_runner import VivadoIntegrationError
+
+    error = VivadoIntegrationError("Vivado build failed (rc=1): timing gate")
+    error.vivado_diagnostics = VivadoDiagnostics(exit_code=1, timing=timing)
+    return telemetry.build_report(error)["vivado"]["timing"]
+
+
+def test_vivado_report_carries_slack_per_clock():
+    """Per-clock slack is sent; bad names and non-numbers are dropped."""
+    timing = _timing_report_for(
+        {
+            "wns_ns": 0.316,
+            "tns_ns": 0.0,
+            "failing_endpoints": 0,
+            "clocks": [
+                {
+                    "clock": "userclk1",
+                    "wns_ns": 1.64,
+                    "whs_ns": 0.017,
+                    "wpws_ns": 0.547,
+                },
+                {
+                    "clock": "net_ft601_clk",
+                    "wns_ns": None,
+                    "whs_ns": None,
+                    "wpws_ns": 3.0,
+                },
+                {"clock": "/home/alice\n", "wns_ns": 1.0},
+                {
+                    "clock": "clk_125mhz",
+                    "wns_ns": "1.0",
+                    "whs_ns": 5e9,
+                    "wpws_ns": float("nan"),
+                },
+                "garbage",
+            ],
+        }
+    )
+    assert timing["clocks"] == [
+        {"clock": "userclk1", "wns_ns": 1.64, "whs_ns": 0.017, "wpws_ns": 0.547},
+        {"clock": "net_ft601_clk", "wns_ns": None, "whs_ns": None, "wpws_ns": 3.0},
+        {"clock": "clk_125mhz", "wns_ns": None, "whs_ns": 1000.0, "wpws_ns": None},
+    ]
+
+
+@pytest.mark.parametrize("clocks", [None, [], ["x"], "x"])
+def test_vivado_report_omits_empty_clock_slack(clocks):
+    """Older Workers reject unknown keys, so clocks is sent only with content."""
+    timing = _timing_report_for(
+        {"wns_ns": 0.3, "tns_ns": 0.0, "failing_endpoints": 0, "clocks": clocks}
+    )
+    assert "clocks" not in timing

@@ -5,6 +5,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from .vivado_error_reporter import (
     ErrorSeverity,
@@ -95,13 +96,22 @@ def _read_report(path: Path, started_at_ns: int | None) -> str:
         return ""
 
 
-def _timing_report(
-    path: Path, started_at_ns: int | None
-) -> dict[str, float | int] | None:
-    lines = iter(_read_report(path, started_at_ns).splitlines())
-    for line in lines:
+def _timing_report(path: Path, started_at_ns: int | None) -> dict[str, Any] | None:
+    text = _read_report(path, started_at_ns)
+    summary = _timing_summary_row(text.splitlines())
+    if summary is None:
+        return None
+    clocks = _timing_clock_rows(text.splitlines())
+    if clocks:
+        summary["clocks"] = clocks
+    return summary
+
+
+def _timing_summary_row(lines: list[str]) -> dict[str, Any] | None:
+    rows = iter(lines)
+    for line in rows:
         if re.match(r"^\s*WNS\(ns\)\s+TNS\(ns\)\s+TNS Failing Endpoints\b", line):
-            for row in lines:
+            for row in rows:
                 if not row.strip() or not row.strip(" -\t"):
                     continue
                 try:
@@ -119,10 +129,62 @@ def _timing_report(
     return None
 
 
-CDC_RULE = re.compile(r"CDC-[0-9]{1,3}")
 # Clock names come from the board constraints and the IP (net_clk,
 # clk_125mhz_mux_x0y0, "input port clock"); anything else is dropped.
-CDC_CLOCK = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_ .\[\]/-]{0,95}")
+CLOCK_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_ .\[\]/-]{0,95}")
+MAX_TIMING_CLOCKS = 16
+_CLOCK_COLUMNS = (("wns_ns", "WNS(ns)"), ("whs_ns", "WHS(ns)"), ("wpws_ns", "WPWS(ns)"))
+
+
+def _timing_clock_rows(lines: list[str]) -> list[dict[str, Any]]:
+    """Read setup, hold and pulse-width slack per clock (Intra Clock Table).
+
+    The overall WNS is often an I/O path that hides every internal clock, and
+    the PCIe max-skew check only shows up as pulse-width slack. Values are
+    right-aligned under their header; a clock without a check leaves it blank.
+    """
+    try:
+        start = next(
+            i for i, line in enumerate(lines) if line.startswith("| Intra Clock Table")
+        )
+        header_at = next(
+            i
+            for i in range(start, min(start + 8, len(lines)))
+            if lines[i].startswith("Clock ") and "WNS(ns)" in lines[i]
+        )
+    except StopIteration:
+        return []
+    header = lines[header_at]
+    if not all(name in header for _, name in _CLOCK_COLUMNS):
+        return []
+    ends = {key: header.index(name) + len(name) for key, name in _CLOCK_COLUMNS}
+    name_end = header.index("WNS(ns)") - 1
+    clocks = []
+    for row in lines[header_at + 1 :]:
+        if not row.strip(" -"):
+            if row.strip():
+                continue  # the dashed rule under the header
+            break
+        if row.startswith("|"):
+            break
+        name = row[:name_end].strip()
+        if not CLOCK_NAME.fullmatch(name):
+            continue
+        entry: dict[str, Any] = {"clock": name}
+        for key, end in ends.items():
+            try:
+                value = float(row[max(0, end - 12) : end])
+            except ValueError:
+                value = None
+            entry[key] = value if value is not None and math.isfinite(value) else None
+        clocks.append(entry)
+        if len(clocks) == MAX_TIMING_CLOCKS:
+            break
+    return clocks
+
+
+CDC_RULE = re.compile(r"CDC-[0-9]{1,3}")
+CDC_CLOCK = CLOCK_NAME
 _CDC_SUMMARY_ROW = re.compile(r"^(CDC-[0-9]{1,3})\s+Critical\s+([0-9]+)\s")
 _CDC_DETAIL_ROW = re.compile(r"^\s*[0-9]+\s+(CDC-[0-9]{1,3})\s+Critical\s")
 _CDC_EXCEPTION = re.compile(

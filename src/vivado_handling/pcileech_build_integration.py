@@ -38,6 +38,11 @@ from .ip_build_contract import (
     VERIFY_PCIE_CONTRACT_TCL,
     hdl_connects_err_reporting,
 )
+from .timing_hooks import (
+    GENERATOR_HOOKS_DIR,
+    PHYS_OPT_PRE_HOOK,
+    REPLICATE_NEAR_CRITICAL_NETS_TCL,
+)
 from .memory_ip_contract import (
     CAPTURE_MEMORY_CONTRACT_TCL,
     RESTORE_MEMORY_CONTRACT_TCL,
@@ -1168,6 +1173,8 @@ if {{[get_property PROGRESS [get_runs synth_1]] != "100%"}} {{
 
 # Run implementation
 puts "Running implementation with $RUN_JOBS job(s)..."
+set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
+set_property STEPS.PHYS_OPT_DESIGN.TCL.PRE [file normalize "{phys_opt_pre_hook}"] [get_runs impl_1]
 set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
 set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE Explore [get_runs impl_1]
 launch_runs impl_1 -to_step {{phys_opt_design (Post-Route)}} -jobs $RUN_JOBS
@@ -1204,7 +1211,11 @@ puts "Bitstream location: $OUTPUT_DIR/$BITSTREAM_NAME"
 """,
             quality_checks=build_quality_tcl(board_cdc_check=bool(cdc_inputs)),
             run_jobs=jobs_tcl,
+            phys_opt_pre_hook=f"{GENERATOR_HOOKS_DIR}/{PHYS_OPT_PRE_HOOK}",
         )
+        hooks_dir = build_env["output_dir"] / GENERATOR_HOOKS_DIR
+        hooks_dir.mkdir(parents=True, exist_ok=True)
+        (hooks_dir / PHYS_OPT_PRE_HOOK).write_text(REPLICATE_NEAR_CRITICAL_NETS_TCL)
         script_path.write_text(script_content)
         write_build_manifest(
             board_output_dir,

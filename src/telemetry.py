@@ -919,6 +919,11 @@ def _vivado_report(
                 "tns_ns": tns,
                 "failing_endpoints": _clamp_count(endpoints, 10000000),
             }
+            clocks = _timing_clocks(diagnostics.timing.get("clocks"))
+            if clocks:
+                # Optional: added in 0.24.3, and the Worker accepts reports
+                # without it.
+                timing["clocks"] = clocks
     utilization = None
     if diagnostics.utilization is not None:
         utilization = {
@@ -970,6 +975,31 @@ def _vivado_report(
         # Optional: added in 0.24.3, and the Worker accepts reports without it.
         report["cdc"] = cdc
     return report
+
+
+def _timing_clocks(value: Any) -> list[dict[str, Any]]:
+    """Re-check per-clock slack: known clock names and bounded numbers only."""
+    from .vivado_handling.vivado_diagnostics import CLOCK_NAME, MAX_TIMING_CLOCKS
+
+    if not isinstance(value, list):
+        return []
+    clocks = []
+    for entry in value[:MAX_TIMING_CLOCKS]:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("clock")
+        if not isinstance(name, str) or not CLOCK_NAME.fullmatch(name):
+            continue
+        clocks.append(
+            {
+                "clock": name,
+                **{
+                    key: _clamp_float(entry.get(key), -1000, 1000)
+                    for key in ("wns_ns", "whs_ns", "wpws_ns")
+                },
+            }
+        )
+    return clocks
 
 
 def _vivado_cdc(value: Any) -> dict[str, Any] | None:
