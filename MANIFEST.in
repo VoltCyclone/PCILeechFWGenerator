@@ -6,6 +6,7 @@ include cliff.toml
 include CONTRIBUTING.md
 include pyproject.toml
 include setup.cfg
+include build_backend/pcileech_build.py
 
 # Include requirements files
 include requirements*.txt

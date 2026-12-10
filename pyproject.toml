@@ -1,7 +1,9 @@
 [build-system]
 # AVOID CHANGING REQUIRES: IT WILL BE UPDATED BY PYSCAFFOLD!
 requires = ["setuptools>=78.1.1", "setuptools_scm[toml]>=5"]
-build-backend = "setuptools.build_meta"
+# setuptools, wrapped to refuse a build without the board submodule.
+build-backend = "pcileech_build"
+backend-path = ["build_backend"]
 
 [project]
 name = "PCILeechFWGenerator"
