@@ -59,10 +59,10 @@ Pass the board ID to `--board`. The TUI shows the same list by product name.
 | GBOX | `pcileech_gbox` | Artix-7 35T | x4 |
 
 > [!NOTE]
-> Full builds currently produce a bitstream only for `pcileech_100t484_x1`,
-> the one board whose clock-domain crossings are qualified. For any other
-> board, `pcileech build` stops at startup, before Vivado runs; add
-> `--templates-only` to generate its RTL without Vivado.
+> Full builds produce a bitstream for `pcileech_75t484_x1` and
+> `pcileech_100t484_x1`, the boards whose clock-domain crossings are
+> qualified. For any other board, `pcileech build` stops at startup, before
+> Vivado runs; add `--templates-only` to generate its RTL without Vivado.
 
 <details>
 <summary><b>Legacy and development boards</b></summary>

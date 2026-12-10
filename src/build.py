@@ -3,7 +3,7 @@ PCILeech FPGA Firmware Builder Main Script
 Usage:
     python3 build.py \
             --bdf 0000:03:00.0 \
-            --board pcileech_35t325_x4 \
+            --board pcileech_75t484_x1 \
             [--vivado] \
             [--preload-msix]
 """
@@ -2653,17 +2653,17 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         epilog=(
             "Examples:\n"
             "  # Basic build\n"
-            "  %(prog)s --bdf 0000:03:00.0 --board pcileech_35t325_x4\n\n"
+            "  %(prog)s --bdf 0000:03:00.0 --board pcileech_75t484_x1\n\n"
             "  # Build with Vivado integration\n"
-            "  %(prog)s --bdf 0000:03:00.0 --board pcileech_35t325_x4 --vivado\n\n"
+            "  %(prog)s --bdf 0000:03:00.0 --board pcileech_75t484_x1 --vivado\n\n"
             "  # Build with custom Vivado settings\n"
-            "  %(prog)s --bdf 0000:03:00.0 --board pcileech_35t325_x4 "
+            "  %(prog)s --bdf 0000:03:00.0 --board pcileech_75t484_x1 "
             "--vivado-path /tools/Xilinx/2025.1/Vivado --vivado-jobs 8\n\n"
             "  # Build with behavior profiling\n"
-            "  %(prog)s --bdf 0000:03:00.0 --board pcileech_35t325_x4 "
+            "  %(prog)s --bdf 0000:03:00.0 --board pcileech_75t484_x1 "
             "--profile 60\n\n"
             "  # Build without MSI-X preloading\n"
-            "  %(prog)s --bdf 0000:03:00.0 --board pcileech_35t325_x4 "
+            "  %(prog)s --bdf 0000:03:00.0 --board pcileech_75t484_x1 "
             "--no-preload-msix\n"
         ),
     )
@@ -2675,7 +2675,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--board",
         required=True,
-        help="Target FPGA board key (e.g., pcileech_35t325_x4)",
+        help="Target FPGA board key (e.g., pcileech_75t484_x1)",
     )
     parser.add_argument(
         "--profile",

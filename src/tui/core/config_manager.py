@@ -498,7 +498,7 @@ class ConfigManager:
                     "name": "Quick Development",
                     "description": "Fast configuration for development and testing",
                     "config": BuildConfiguration(
-                        board_type="pcileech_35t325_x1",
+                        board_type="pcileech_75t484_x1",
                         device_type="generic",
                         advanced_sv=False,
                         enable_variance=False,

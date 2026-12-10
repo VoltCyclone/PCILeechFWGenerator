@@ -623,7 +623,7 @@ Examples:
   sudo python3 pcileech.py tui
 
   # CLI build mode
-  sudo python3 pcileech.py build --bdf 0000:03:00.0 --board pcileech_35t325_x1
+  sudo python3 pcileech.py build --bdf 0000:03:00.0 --board pcileech_75t484_x1
 
   # Check VFIO configuration
   sudo python3 pcileech.py check --device 0000:03:00.0
