@@ -320,7 +320,7 @@ class VivadoErrorParser:
     ERROR_FIXES = {
         "Synth 8-6859": "Multi-driven net - check PCIe configuration space shadow logic or TLP handling",
         "Timing 38-282": "Add PCIe clock constraints or optimize TLP processing pipeline",
-        "Place 30-640": "Reduce PCILeech logic complexity or use larger FPGA (consider pcileech_75t)",
+        "Place 30-640": "Reduce PCILeech logic complexity or use a larger FPGA (pcileech_100t484_x1)",
         "Route 35-39": "PCIe routing congestion - review pin assignments or use different board",
         "Vivado 12-4739": "PCIe timing not met - check clock constraints and TLP timing",
         "Common 17-349": "Check Vivado license for PCIe IP core generation",
@@ -583,7 +583,7 @@ class VivadoErrorParser:
             (
                 "utilization",
                 "",
-            ): "Consider using pcileech_75t board for larger designs or optimize logic usage",
+            ): "Use a larger board (pcileech_100t484_x1) or reduce logic usage",
             (
                 "placement",
                 "pcie",
@@ -605,7 +605,7 @@ class VivadoErrorParser:
                 return "PCIe timing violation - check clock domain crossings and add appropriate constraints"
 
         elif error_type == VivadoErrorType.RESOURCE_ERROR:
-            return "PCILeech design too large - consider using pcileech_75t board or reducing feature set"
+            return "PCILeech design too large - use a larger board (pcileech_100t484_x1) or reduce the feature set"
 
         elif error_type == VivadoErrorType.CONSTRAINT_ERROR:
             return (
@@ -888,7 +888,7 @@ class VivadoErrorReporter:
                 "Consider reducing PCILeech feature complexity for timing closure",
             ],
             VivadoErrorType.RESOURCE_ERROR: [
-                "Use larger FPGA board (pcileech_75t instead of pcileech_35t325_x4)",
+                "Use a larger FPGA board: pcileech_100t484_x1 (Artix-7 100T) instead of pcileech_75t484_x1",
                 "Reduce PCILeech feature set (disable MSI-X, Option ROM, or advanced features)",
                 "Optimize configuration space shadow logic resource usage",
                 "Consider using block RAM for large data structures",

@@ -292,5 +292,9 @@ def test_full_build_refuses_board_without_qualified_cdc(extra, refused):
         pcileech.validate_build_options(args)
 
 
-def test_full_build_allows_qualified_board():
-    pcileech.validate_build_options(parsed())
+@pytest.mark.parametrize("board", ["pcileech_100t484_x1", "pcileech_75t484_x1"])
+def test_full_build_allows_qualified_board(board):
+    args = pcileech.create_parser().parse_args(
+        ["build", "--bdf", "0000:03:00.0", "--board", board]
+    )
+    pcileech.validate_build_options(args)
