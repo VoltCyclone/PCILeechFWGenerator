@@ -7,7 +7,17 @@ from conventional-commit messages by git-cliff.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.24.6] - 2026-12-10
+
+### Documentation
+
+- Say the CaptainDMA 75T full-builds; stop pointing users at refused boards ([#739](https://github.com/voltcyclone/PCILeechFWGenerator/pull/739)) (fc280b4)
+
 ## [0.24.5] - 2026-12-10
+
+### Documentation
+
+- Release v0.24.5 *(changelog)* (802e20f)
 
 ### Features
 
