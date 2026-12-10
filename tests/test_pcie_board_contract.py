@@ -81,17 +81,18 @@ def test_detects_cfg_err_connections(tmp_path):
 @pytest.mark.skipif(
     not (_BOARDS / "CaptainDMA").is_dir(), reason="board submodule not checked out"
 )
-def test_only_captaindma_100t_wrapper_needs_err_reporting():
-    """The real board wrappers: CaptainDMA 100T ties cfg_err_*, 75T doesn't."""
+def test_only_hardened_captaindma_wrappers_need_err_reporting():
+    """The real board wrappers: the 100T and its 75T copy tie cfg_err_*."""
     from pcileechfwgenerator.vivado_handling.ip_build_contract import (
         hdl_connects_err_reporting,
     )
 
-    assert hdl_connects_err_reporting(
-        (_BOARDS / "CaptainDMA" / "100t484-1" / "src").glob("*.sv")
-    )
+    for board in ("100t484-1", "75t484_x1"):
+        assert hdl_connects_err_reporting(
+            (_BOARDS / "CaptainDMA" / board / "src").glob("*.sv")
+        )
     assert not hdl_connects_err_reporting(
-        (_BOARDS / "CaptainDMA" / "75t484_x1" / "src").glob("*.sv")
+        (_BOARDS / "CaptainDMA" / "35t484_x1" / "src").glob("*.sv")
     )
 
 

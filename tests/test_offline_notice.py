@@ -63,7 +63,7 @@ def _offline_args(tmp_path, *extra):
             "--from-capture",
             str(tmp_path / "capture"),
             "--board",
-            "pcileech_75t484_x1",
+            "pcileech_35t484_x1",
             "--templates-only",
             "--local",
             "--output",
@@ -123,7 +123,7 @@ def test_library_offline_config_requires_acceptance(tmp_path):
     offline_fixture(tmp_path / "capture")
     config = BuildConfiguration(
         bdf="0000:03:00.0",
-        board="pcileech_75t484_x1",
+        board="pcileech_35t484_x1",
         output_dir=tmp_path / "out",
         enable_profiling=False,
         from_capture=tmp_path / "capture",
@@ -181,11 +181,11 @@ def test_failed_publication_writes_no_warning(tmp_path, monkeypatch):
 
 
 def test_offline_build_writes_build_warning(tmp_path):
+    from pcileechfwgenerator.host_collect.offline import load_offline_capture
     from pcileechfwgenerator.host_collect.offline_notice import (
         BUILD_WARNING_NAME,
         write_build_warning,
     )
-    from pcileechfwgenerator.host_collect.offline import load_offline_capture
 
     offline_fixture(tmp_path / "capture")
     snapshot = load_offline_capture(tmp_path / "capture")
@@ -223,7 +223,7 @@ def test_full_offline_render_writes_build_warning(tmp_path, monkeypatch):
             str(tmp_path / "capture"),
             ACCEPT_FLAG,
             "--board",
-            "pcileech_75t484_x1",
+            "pcileech_35t484_x1",
             "--output",
             str(tmp_path / "out"),
         ]

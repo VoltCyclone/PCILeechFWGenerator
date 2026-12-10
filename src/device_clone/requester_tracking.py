@@ -4,20 +4,45 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
+StartupBoard = Literal["pcileech_100t484_x1", "pcileech_75t484_x1"]
+
+_DRP_STARTUP_SHA256 = "6d6810cdfecf75de41538d7c7a3d31bccb84488e8046e03d2a166a1e37751e2a"
+_PCIE_A7_SHA256 = "8c0658f69e264d27ec94f6dfa36bf8dcd59c595df05ae90fcbba3b1a94293346"
+
 # The controller model covers pcileech_pcie_drp_startup.sv. pcie_a7 and the
 # top are pinned for how that controller is wired: its DRP ports, plan
 # parameters and the endpoint reset gate. A board change to any of them must
-# be re-checked before the pins move.
-QUALIFIED_STARTUP_SOURCE_SHA256 = {
-    "pcileech_pcie_drp_startup.sv": (
-        "6d6810cdfecf75de41538d7c7a3d31bccb84488e8046e03d2a166a1e37751e2a"
-    ),
-    "pcileech_pcie_a7.sv": (
-        "8c0658f69e264d27ec94f6dfa36bf8dcd59c595df05ae90fcbba3b1a94293346"
-    ),
-    "pcileech_100t484_x1_top.sv": (
-        "e875a06059400b458c645804f6bbe0cb558c4ab7c1bb60fcbf1390fd800fded5"
-    ),
+# be re-checked before the pins move. The 75T board is a copy of the 100T
+# (voltcyclone-fpga CaptainDMA/75t484_x1/check_100t_sync.py): its top differs
+# only in the module name.
+QUALIFIED_STARTUP_SOURCES: dict[str, dict[str, str]] = {
+    "pcileech_100t484_x1": {
+        "pcileech_pcie_drp_startup.sv": _DRP_STARTUP_SHA256,
+        "pcileech_pcie_a7.sv": _PCIE_A7_SHA256,
+        "pcileech_100t484_x1_top.sv": (
+            "e875a06059400b458c645804f6bbe0cb558c4ab7c1bb60fcbf1390fd800fded5"
+        ),
+    },
+    "pcileech_75t484_x1": {
+        "pcileech_pcie_drp_startup.sv": _DRP_STARTUP_SHA256,
+        "pcileech_pcie_a7.sv": _PCIE_A7_SHA256,
+        "pcileech_75t484_x1_top.sv": (
+            "ee759d293a904539b89991d65f633271349f76b6a471cad464911469c4fd2e6e"
+        ),
+    },
+}
+# The exact target each board's qualification is bound to.
+STARTUP_TARGETS: dict[str, dict[str, str]] = {
+    "pcileech_100t484_x1": {
+        "qualification_id": "captaindma100t-gen1-abcd-drp64-v1",
+        "part": "xc7a100tfgg484-1",
+        "top": "pcileech_100t484_x1_top",
+    },
+    "pcileech_75t484_x1": {
+        "qualification_id": "captaindma75t-gen1-abcd-drp64-v1",
+        "part": "xc7a75tfgg484-2",
+        "top": "pcileech_75t484_x1_top",
+    },
 }
 QUALIFIED_STARTUP_MODEL_SHA256 = {
     "proof-summary.json": (
@@ -34,6 +59,20 @@ QUALIFIED_STARTUP_MODEL_SHA256 = {
         "7203dca35ace37995d0c48c5ff0c256be516124d0cf9855f0d9863d00447b424"
     ),
 }
+# Per board: the controller model evidence above, plus for the 75T the same
+# ABCD model campaign rerun on xc7a75tfgg484-2 with Vivado 2026.1. Its
+# generated endpoint model sources are byte-identical to the 100T's, and the
+# controller results match (0x3D05 -> 0x3F05, repeat resets 0x3F05, DevCap2
+# 0x1F, dropped-write negative control rejected).
+QUALIFIED_STARTUP_MODELS: dict[str, dict[str, str]] = {
+    "pcileech_100t484_x1": dict(QUALIFIED_STARTUP_MODEL_SHA256),
+    "pcileech_75t484_x1": {
+        **QUALIFIED_STARTUP_MODEL_SHA256,
+        "75t-proof-summary.json": (
+            "254f9221d65f49c5481360722b14f668cfa686035794bbea1d31b72cbcfd91f7"
+        ),
+    },
+}
 
 
 class RequesterStartupQualification(BaseModel):
@@ -41,19 +80,34 @@ class RequesterStartupQualification(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    qualification_id: Literal["captaindma100t-gen1-abcd-drp64-v1"]
+    qualification_id: Literal[
+        "captaindma100t-gen1-abcd-drp64-v1", "captaindma75t-gen1-abcd-drp64-v1"
+    ]
     scope: Literal["controller_model_only"]
-    board: Literal["pcileech_100t484_x1"]
+    board: StartupBoard
     source_sha256: dict[str, str]
     model_evidence_sha256: dict[str, str]
 
     @model_validator(mode="after")
     def _known_evidence(self) -> "RequesterStartupQualification":
-        if self.source_sha256 != QUALIFIED_STARTUP_SOURCE_SHA256:
+        if self.qualification_id != STARTUP_TARGETS[self.board]["qualification_id"]:
+            raise ValueError("Requester startup qualification is for another board")
+        if self.source_sha256 != QUALIFIED_STARTUP_SOURCES[self.board]:
             raise ValueError("Requester startup source hashes are not qualified")
-        if self.model_evidence_sha256 != QUALIFIED_STARTUP_MODEL_SHA256:
+        if self.model_evidence_sha256 != QUALIFIED_STARTUP_MODELS[self.board]:
             raise ValueError("Requester startup model evidence is not qualified")
         return self
+
+
+def startup_qualification_for(board: str) -> RequesterStartupQualification:
+    """Return the shipped qualification record for a startup-qualified board."""
+    return RequesterStartupQualification(
+        qualification_id=STARTUP_TARGETS[board]["qualification_id"],
+        scope="controller_model_only",
+        board=board,  # type: ignore[arg-type]  # validated as StartupBoard
+        source_sha256=dict(QUALIFIED_STARTUP_SOURCES[board]),
+        model_evidence_sha256=dict(QUALIFIED_STARTUP_MODELS[board]),
+    )
 
 
 class RequesterTrackingPolicy(BaseModel):

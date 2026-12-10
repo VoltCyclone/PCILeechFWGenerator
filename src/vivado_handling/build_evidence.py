@@ -8,19 +8,19 @@ from typing import Iterable
 from pydantic import BaseModel, ConfigDict
 
 from ..device_clone.requester_tracking import (
-    QUALIFIED_STARTUP_MODEL_SHA256,
-    QUALIFIED_STARTUP_SOURCE_SHA256,
-    RequesterStartupQualification,
+    STARTUP_TARGETS,
+    startup_qualification_for,
 )
 from ..exceptions import BuildPublishError
 
-_STARTUP_QUALIFICATION = RequesterStartupQualification(
-    qualification_id="captaindma100t-gen1-abcd-drp64-v1",
-    scope="controller_model_only",
-    board="pcileech_100t484_x1",
-    source_sha256=dict(QUALIFIED_STARTUP_SOURCE_SHA256),
-    model_evidence_sha256=dict(QUALIFIED_STARTUP_MODEL_SHA256),
-).model_dump(mode="json")
+# board -> (shipped qualification record, qualified FPGA part)
+_STARTUP_QUALIFICATIONS = {
+    board: (
+        startup_qualification_for(board).model_dump(mode="json"),
+        target["part"],
+    )
+    for board, target in STARTUP_TARGETS.items()
+}
 
 # Run before preflight, including on repeated executions of an exported script.
 # Keep earlier results as history; never leave them looking like this run's output.
@@ -55,7 +55,7 @@ for item in records:
 
 PORTABLE_PUBLISH_RESULT = (
     PORTABLE_INPUT_CHECK
-    + f"\nknown_startup_qualification = {_STARTUP_QUALIFICATION!r}\n"
+    + f"\nknown_startup_qualifications = {_STARTUP_QUALIFICATIONS!r}\n"
     + """
 images = list((root / "output").glob("*.bit"))
 if len(images) != 1 or images[0].stat().st_size == 0:
@@ -93,17 +93,17 @@ if any(item["path"] == "requester_policy.json" for item in records):
     if type(target) is not bool:
         raise SystemExit("Invalid requester final capability state")
     if qualification is not None:
-        if qualification != known_startup_qualification:
-            raise SystemExit("Unrecognized requester startup qualification")
         contract = json.loads(manifest.read_text())
+        known = known_startup_qualifications.get(contract.get("board"))
+        if known is None or qualification != known[0]:
+            raise SystemExit("Unrecognized requester startup qualification")
         if (policy.get("cpl_timeout_ranges") != "ABCD" or target is not True
                 or policy.get("extended_tag_supported") is not False
                 or type(policy.get("drp_ready_timeout_cycles")) is not int
                 or policy["drp_ready_timeout_cycles"] != 64
                 or resolved["clk_pcie_hz"] != 62500000
                 or resolved["trim_tlp_digest"] is not False
-                or contract.get("board") != "pcileech_100t484_x1"
-                or contract.get("part") != "xc7a100tfgg484-1"
+                or contract.get("part") != known[1]
                 or record["tool_version"] != "2026.1"):
             raise SystemExit("Requester plan is outside startup qualification scope")
     if initial != target and not (
