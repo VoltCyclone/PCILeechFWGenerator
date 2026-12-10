@@ -12,7 +12,7 @@ import pcileech
 
 def parsed(*extra):
     return pcileech.create_parser().parse_args(
-        ["build", "--bdf", "0000:03:00.0", "--board", "pcileech_75t484_x1", *extra]
+        ["build", "--bdf", "0000:03:00.0", "--board", "pcileech_100t484_x1", *extra]
     )
 
 
@@ -231,7 +231,7 @@ def test_writable_bar_fallback_reaches_build_configuration(opted):
     top = parsed(*extra)
     assert getattr(top, "writable_bar_fallback", False) is opted
     stage2 = build.parse_args(
-        ["--bdf", "0000:03:00.0", "--board", "pcileech_75t484_x1", *extra]
+        ["--bdf", "0000:03:00.0", "--board", "pcileech_100t484_x1", *extra]
     )
     config = build.ConfigurationManager().create_from_args(stage2)
     assert config.writable_bar_fallback is opted
@@ -270,3 +270,27 @@ def test_context_records_fallback_mode(opted, mode):
     )
     builder._record_served_bar_fidelity(config)
     assert config["served_bar_fidelity"] == mode
+
+
+@pytest.mark.parametrize(
+    "extra, refused",
+    [
+        ((), True),
+        (("--templates-only",), False),
+        (("--host-collect-only",), False),
+    ],
+)
+def test_full_build_refuses_board_without_qualified_cdc(extra, refused):
+    """Only Stage 3 needs a qualified CDC check; earlier stages stay allowed."""
+    args = pcileech.create_parser().parse_args(
+        ["build", "--bdf", "0000:03:00.0", "--board", "pcileech_75t484_x1", *extra]
+    )
+    if refused:
+        with pytest.raises(ValueError, match="pcileech_75t484_x1 cannot produce"):
+            pcileech.validate_build_options(args)
+    else:
+        pcileech.validate_build_options(args)
+
+
+def test_full_build_allows_qualified_board():
+    pcileech.validate_build_options(parsed())

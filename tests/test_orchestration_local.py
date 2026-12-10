@@ -46,7 +46,7 @@ def test_run_local_templating_monkeypatched(tmp_path, monkeypatch):
 
     args = SimpleNamespace(
         bdf="0000:03:00.0",
-        board="pcileech_35t325_x1",
+        board="pcileech_100t484_x1",
         datastore=str(tmp_path),
         generate_donor_template=None,
         donor_template=None,
@@ -87,7 +87,7 @@ def test_local_build_capture_destination(tmp_path, monkeypatch, fail_on, datasto
     from tests.snapshot_helpers import make_config
 
     bdf = "0000:03:00.0"
-    board = "pcileech_35t325_x1"
+    board = "pcileech_100t484_x1"
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     argv = [

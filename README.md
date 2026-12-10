@@ -58,6 +58,12 @@ Pass the board ID to `--board`. The TUI shows the same list by product name.
 | ZDMA | `pcileech_100t484_x4` | Artix-7 100T | x4 |
 | GBOX | `pcileech_gbox` | Artix-7 35T | x4 |
 
+> [!NOTE]
+> Full builds currently produce a bitstream only for `pcileech_100t484_x1`,
+> the one board whose clock-domain crossings are qualified. For any other
+> board, `pcileech build` stops at startup, before Vivado runs; add
+> `--templates-only` to generate its RTL without Vivado.
+
 <details>
 <summary><b>Legacy and development boards</b></summary>
 

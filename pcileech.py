@@ -558,6 +558,35 @@ def validate_build_options(args: argparse.Namespace) -> None:
     donor_template = getattr(args, "donor_template", None)
     if donor_template and not Path(donor_template).expanduser().is_file():
         raise ValueError("Donor template file does not exist")
+    require_cdc_qualified_board(args)
+
+
+def require_cdc_qualified_board(args: argparse.Namespace) -> None:
+    """Refuse a full build for a board whose CDC findings are not qualified.
+
+    Without a qualified board CDC checker the routed-design gate fails on any
+    critical crossing, and the stock board designs have hundreds, so the build
+    would only fail after a full Vivado run. Collect-only and templates-only
+    runs never reach that gate and stay allowed.
+    """
+    if getattr(args, "host_collect_only", False) or getattr(
+        args, "templates_only", False
+    ):
+        return
+    board = getattr(args, "board", None)
+    from pcileechfwgenerator.vivado_handling.pcileech_build_integration import (
+        QUALIFIED_CDC_CHECKER_SHA256,
+    )
+
+    if not board or board in QUALIFIED_CDC_CHECKER_SHA256:
+        return
+    supported = ", ".join(sorted(QUALIFIED_CDC_CHECKER_SHA256))
+    raise ValueError(
+        f"Board {board} cannot produce a bitstream yet: its clock-domain "
+        "crossings are not qualified, so Vivado would fail at the CDC check "
+        f"after a full build. Full builds support: {supported}. To generate "
+        "this board's RTL without Vivado, add --templates-only."
+    )
 
 
 def build_output_directory(args: argparse.Namespace) -> Path:

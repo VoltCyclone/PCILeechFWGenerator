@@ -29,7 +29,7 @@ class TestHostCollect:
 
         args = SimpleNamespace(
             bdf="0000:03:00.0",
-            board="pcileech_35t325_x1",
+            board="pcileech_100t484_x1",
             datastore=str(tmp_path / "datastore"),
             no_mmio_learning=False,
             force_recapture=False,
@@ -57,7 +57,7 @@ class TestHostCollect:
 
         args = SimpleNamespace(
             bdf="0000:03:00.0",
-            board="pcileech_35t325_x1",
+            board="pcileech_100t484_x1",
             datastore=str(tmp_path / "datastore"),
             no_mmio_learning=True,
             force_recapture=True,
@@ -84,7 +84,7 @@ class TestHostCollect:
 
         args = SimpleNamespace(
             bdf="0000:03:00.0",
-            board="pcileech_35t325_x1",
+            board="pcileech_100t484_x1",
             datastore=str(tmp_path / "datastore"),
             no_mmio_learning=False,
             force_recapture=False,
@@ -115,7 +115,7 @@ class TestContainerTemplating:
 
         args = SimpleNamespace(
             bdf="0000:03:00.0",
-            board="pcileech_35t325_x1",
+            board="pcileech_100t484_x1",
             datastore=str(datastore),
             generate_donor_template=None,
         )
@@ -144,7 +144,7 @@ class TestContainerTemplating:
 
         args = SimpleNamespace(
             bdf="0000:03:00.0",
-            board="pcileech_35t325_x1",
+            board="pcileech_100t484_x1",
             datastore=str(datastore),
             generate_donor_template=None,
         )
@@ -183,7 +183,7 @@ class TestContainerTemplating:
 
         args = SimpleNamespace(
             bdf="0000:03:00.0",
-            board="pcileech_35t325_x1",
+            board="pcileech_100t484_x1",
             datastore=str(datastore),
             generate_donor_template=None,
         )
@@ -212,7 +212,7 @@ class TestContainerTemplating:
 
         args = SimpleNamespace(
             bdf="0000:03:00.0",
-            board="pcileech_35t325_x1",
+            board="pcileech_100t484_x1",
             datastore=str(datastore),
             generate_donor_template=None,
         )
@@ -242,7 +242,7 @@ class TestLocalTemplating:
 
         args = SimpleNamespace(
             bdf="0000:03:00.0",
-            board="pcileech_35t325_x1",
+            board="pcileech_100t484_x1",
             datastore=str(datastore),
             generate_donor_template=None,
             donor_template=None,
@@ -284,7 +284,7 @@ class TestHostVivado:
 
         args = SimpleNamespace(
             bdf="0000:03:00.0",
-            board="pcileech_35t325_x1",
+            board="pcileech_100t484_x1",
             datastore=str(datastore),
             vivado_path=None,
         )
@@ -305,7 +305,7 @@ class TestHostVivado:
 
         args = SimpleNamespace(
             bdf="0000:03:00.0",
-            board="pcileech_35t325_x1",
+            board="pcileech_100t484_x1",
             datastore=str(datastore),
             vivado_path=None,  # Auto-detect
         )
@@ -339,7 +339,7 @@ class TestHostVivado:
 
         args = SimpleNamespace(
             bdf="0000:03:00.0",
-            board="pcileech_35t325_x1",
+            board="pcileech_100t484_x1",
             datastore=str(datastore),
             vivado_path=explicit_path,
         )
@@ -365,7 +365,7 @@ class TestUnifiedFlowOrchestration:
 
         args = SimpleNamespace(
             bdf="0000:03:00.0",
-            board="pcileech_35t325_x1",
+            board="pcileech_100t484_x1",
             datastore=str(tmp_path / "datastore"),
             host_collect_only=False,
             local=False,
@@ -391,7 +391,7 @@ class TestUnifiedFlowOrchestration:
             call_order.append("vivado")
             return 0
 
-        boards_list = ["pcileech_35t325_x1"]
+        boards_list = ["pcileech_100t484_x1"]
         with patch("pcileech.run_host_collect", side_effect=mock_host_collect):
             with patch("pcileech.run_container_templating", side_effect=mock_container):
                 with patch("pcileech.run_host_vivado", side_effect=mock_vivado):
@@ -411,7 +411,7 @@ class TestUnifiedFlowOrchestration:
 
         args = SimpleNamespace(
             bdf="0000:03:00.0",
-            board="pcileech_35t325_x1",
+            board="pcileech_100t484_x1",
             datastore=str(tmp_path / "datastore"),
             host_collect_only=False,
             local=False,
@@ -423,7 +423,7 @@ class TestUnifiedFlowOrchestration:
             call_order.append("host_collect")
             return 1  # Failure
 
-        boards_list = ["pcileech_35t325_x1"]
+        boards_list = ["pcileech_100t484_x1"]
         with patch("pcileech.run_host_collect", side_effect=mock_host_collect):
             with patch("pcileech.run_container_templating") as mock_container:
                 with patch("pcileech.run_host_vivado") as mock_vivado:
@@ -459,13 +459,13 @@ class TestUnifiedFlowOrchestration:
 
         args = SimpleNamespace(
             bdf="0000:03:00.0",
-            board="pcileech_35t325_x1",
+            board="pcileech_100t484_x1",
             datastore=str(datastore),
             host_collect_only=False,
             local=False,
         )
 
-        boards_list = ["pcileech_35t325_x1"]
+        boards_list = ["pcileech_100t484_x1"]
         with patch("pcileech.run_host_collect") as mock_collect:
             with patch("pcileech.run_container_templating", return_value=0):
                 with patch("pcileech.run_host_vivado", return_value=0):
