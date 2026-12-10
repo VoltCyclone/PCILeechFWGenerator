@@ -7,11 +7,21 @@ from conventional-commit messages by git-cliff.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.24.3] - 2026-12-10
+
+### Features
+
+- Replicate near-critical nets, per-clock slack and CDC rules in reports; clearer flash, Vivado-launch and gate errors ([#736](https://github.com/voltcyclone/PCILeechFWGenerator/pull/736)) (4616804)
+
 ## [0.24.2] - 2026-12-09
 
 ### Bug Fixes
 
 - Name the failing template, quieter error reports, README rewrite and small release fixes ([#735](https://github.com/voltcyclone/PCILeechFWGenerator/pull/735)) (43edf9b)
+
+### Documentation
+
+- Release v0.24.2 *(changelog)* (2a17d79)
 
 ## [0.24.1] - 2026-12-08
 
@@ -19,6 +29,10 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 - Report why post-build verification refused to publish ([#734](https://github.com/voltcyclone/PCILeechFWGenerator/pull/734)) (37d766c)
 - Keep the hard AER off so the extended capability chain doesn't loop ([#733](https://github.com/voltcyclone/PCILeechFWGenerator/pull/733)) (fdc0c2a)
+
+### Documentation
+
+- Release v0.24.1 *(changelog)* (28c88e1)
 
 ## [0.24.0] - 2026-12-08
 
