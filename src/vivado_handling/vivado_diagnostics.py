@@ -173,7 +173,9 @@ def _timing_clock_rows(lines: list[str]) -> list[dict[str, Any]]:
         entry: dict[str, Any] = {"clock": name}
         for key, end in ends.items():
             try:
-                value = float(row[max(0, end - 12) : end])
+                # WNS sits right after the clock column: never read into it.
+                start = name_end if key == "wns_ns" else end - 12
+                value = float(row[max(0, start) : end])
             except ValueError:
                 value = None
             entry[key] = value if value is not None and math.isfinite(value) else None

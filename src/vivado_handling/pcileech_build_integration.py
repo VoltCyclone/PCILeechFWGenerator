@@ -1215,7 +1215,8 @@ puts "Bitstream location: $OUTPUT_DIR/$BITSTREAM_NAME"
         )
         hooks_dir = build_env["output_dir"] / GENERATOR_HOOKS_DIR
         hooks_dir.mkdir(parents=True, exist_ok=True)
-        (hooks_dir / PHYS_OPT_PRE_HOOK).write_text(REPLICATE_NEAR_CRITICAL_NETS_TCL)
+        generator_hook = hooks_dir / PHYS_OPT_PRE_HOOK
+        generator_hook.write_text(REPLICATE_NEAR_CRITICAL_NETS_TCL)
         script_path.write_text(script_content)
         write_build_manifest(
             board_output_dir,
@@ -1229,6 +1230,7 @@ puts "Bitstream location: $OUTPUT_DIR/$BITSTREAM_NAME"
                 *requester_inputs,
                 *hook_inputs,
                 *cdc_inputs,
+                generator_hook,
                 script_path,
             ],
         )

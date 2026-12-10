@@ -380,3 +380,30 @@ def test_timing_report_without_clock_table(tmp_path):
     path = tmp_path / "timing_summary.rpt"
     path.write_text(text.split("| Intra Clock Table")[0])
     assert "clocks" not in _timing_report(path, None)
+
+
+def test_timing_report_reads_wns_next_to_the_longest_clock_name(tmp_path):
+    """A clock name filling its column must not bleed into the WNS value."""
+    from pathlib import Path
+
+    from pcileechfwgenerator.vivado_handling.vivado_diagnostics import _timing_report
+
+    lines = (
+        (Path(__file__).parent / "data" / "timing_summary_clocks.rpt")
+        .read_text()
+        .splitlines()
+    )
+    header = next(line for line in lines if line.startswith("Clock "))
+    column = header.index("WNS(ns)")
+    lines = [
+        "c" * (column - 1) + " " + line[column:] if "userclk1" in line else line
+        for line in lines
+    ]
+    path = tmp_path / "timing_summary.rpt"
+    path.write_text("\n".join(lines) + "\n")
+    assert _timing_report(path, None)["clocks"][-1] == {
+        "clock": "c" * (column - 1),
+        "wns_ns": 1.64,
+        "whs_ns": 0.017,
+        "wpws_ns": 0.547,
+    }

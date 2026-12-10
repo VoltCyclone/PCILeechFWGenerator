@@ -20,6 +20,10 @@ set ::nets {
     debug_net     {fanout 60  driver lut_c  debug 1}
     clock_net     {fanout 900 driver bufg}
     relaxed_lut   {fanout 80  driver lut_d}
+    to_sync       {fanout 30  driver lut_e  load async}
+    to_clock      {fanout 30  driver lut_e  load clock}
+    to_clear      {fanout 30  driver lut_e  load clr}
+    power_net     {fanout 30  driver lut_e  type POWER}
 }
 set ::cells {
     lut_a    {group LUT}
@@ -29,9 +33,10 @@ set ::cells {
     lut_c    {group LUT}
     bufg     {group CLK}
     lut_d    {group LUT}
+    lut_e    {group LUT}
 }
 set ::paths {
-    tight   {clock userclk1 slack 1.64 requirement 16 nets {deep_lut small_lut sync_ff kept_lut debug_net clock_net}}
+    tight   {clock userclk1 slack 1.64 requirement 16 nets {deep_lut small_lut sync_ff kept_lut debug_net clock_net to_sync to_clock to_clear power_net}}
     relaxed {clock net_clk  slack 9.0  requirement 10 nets {relaxed_lut}}
 }
 proc field {dict key {default 0}} {expr {[dict exists $dict $key] ? [dict get $dict $key] : $default}}
@@ -46,12 +51,30 @@ proc get_nets {args} {
     if {[lsearch $args -of_objects] >= 0} {return [dict get $::paths [lindex $args end] nets]}
     return [lindex $args end]
 }
-proc get_pins {args} {return "[lindex $args [expr {[lsearch $args -of_objects] + 1}]]/driver"}
-proc get_cells {args} {return [dict get $::nets [lindex [split [lindex $args end] /] 0] driver]}
+proc net_of {object} {lindex [split $object /] 0}
+proc get_pins {args} {
+    set filter [lindex $args end]
+    set of [lsearch $args -of_objects]
+    if {$of >= 0} {
+        set net [lindex $args [expr {$of + 1}]]
+        return [expr {[string match *OUT* $filter] ? "$net/driver" : "$net/loads"}]
+    }
+    # Load pins filtered for clock, PRE and CLR pins.
+    set net [net_of [lindex $args end-2]]
+    return [expr {[field [dict get $::nets $net] load ""] in {clock clr} ? "$net/bad" : ""}]
+}
+proc get_cells {args} {
+    set net [net_of [lindex $args [expr {[lsearch $args -of_objects] + 1}]]]
+    if {[lsearch $args -filter] >= 0} {
+        return [expr {[field [dict get $::nets $net] load ""] eq "async" ? "$net/sync" : ""}]
+    }
+    return [dict get $::nets $net driver]
+}
 proc get_property {args} {
     set name [lindex $args end-1]; set object [lindex $args end]
     switch -- $name {
         NAME {return $object}
+        TYPE {return [field [dict get $::nets $object] type SIGNAL]}
         SLACK {return [dict get $::paths $object slack]}
         REQUIREMENT {return [dict get $::paths $object requirement]}
         FLAT_PIN_COUNT {return [dict get $::nets $object fanout]}

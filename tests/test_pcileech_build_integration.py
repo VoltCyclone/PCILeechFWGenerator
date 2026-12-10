@@ -431,7 +431,11 @@ def test_create_unified_build_script(staged):
         {f"src/{n}" for n in manifest["sources"]}
         | {f"ip/{n}" for n in manifest["ip"]["xci"] + manifest["ip"]["memories"]}
         | {f"constraints/{n}" for n in manifest["constraints"]}
-        | {DONOR_IP_OVERRIDE_NAME, "build_all.tcl"}
+        | {
+            DONOR_IP_OVERRIDE_NAME,
+            "build_all.tcl",
+            "generator_hooks/phys_opt_design_pre.tcl",
+        }
     )
     assert recorded == expected
     verify_build_manifest(script)
