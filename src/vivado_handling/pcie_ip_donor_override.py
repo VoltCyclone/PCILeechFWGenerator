@@ -734,6 +734,14 @@ def cpl_timeout_range_enum(token: str) -> str:
     )
 
 
+def cpl_timeout_ranges_from_enum(enum: str) -> str:
+    """Map a Vivado ``Cpl_Timeout_Range`` enum back to its range token."""
+    for token, value in _CPL_TIMEOUT_RANGE_ENUMS.items():
+        if value.lower() == enum.strip().lower():
+            return token
+    raise ValueError(f"Unknown Cpl_Timeout_Range enum {enum!r}")
+
+
 def _tcl_bool(value: bool) -> str:
     return "true" if value else "false"
 
