@@ -4,6 +4,7 @@ import io
 import json
 import sys
 from datetime import datetime, timedelta
+from pathlib import Path
 from threading import Event
 from unittest.mock import Mock, call
 
@@ -54,11 +55,12 @@ def write_cache(tmp_path):
 @pytest.mark.parametrize(
     ("options", "expected"),
     [
-        ({"source_checkout": True}, "git pull --recurse-submodules"),
         (
-            {"prefix": "/home/user/.local/share/pipx/venvs/pkg"},
-            "pipx upgrade pcileechfwgenerator",
+            {"repo_root": "/src/my repo"},
+            "git -C '/src/my repo' pull --recurse-submodules",
         ),
+        ({"tool": "pipx"}, "pipx upgrade pcileechfwgenerator"),
+        ({"tool": "uv"}, "uv tool upgrade pcileechfwgenerator"),
         (
             {"installer": "uv"},
             "uv pip install --upgrade --python '/my venv/bin/python' "
@@ -66,7 +68,7 @@ def write_cache(tmp_path):
         ),
         ({}, "'/my venv/bin/python' -m pip install --upgrade pcileechfwgenerator"),
         (
-            {"under_sudo": True},
+            {"needs_sudo": True},
             "sudo -E '/my venv/bin/python' -m pip install --upgrade "
             "pcileechfwgenerator",
         ),
@@ -76,38 +78,74 @@ def write_cache(tmp_path):
 )
 def test_upgrade_command(options, expected):
     """Select and quote the upgrade command for the active install type."""
-    install = {
-        "source_checkout": False,
-        "prefix": "/my venv",
-        "installer": "pip",
-        "executable": "/my venv/bin/python",
-    }
+    install = {"installer": "pip", "executable": "/my venv/bin/python"}
     assert checker.upgrade_command(**(install | options)) == expected
 
 
-@pytest.mark.parametrize("sudo_user", [None, "user"])
-def test_notice_uses_installer_and_sudo_state(monkeypatch, sudo_user):
-    """Resolve INSTALLER metadata and detect a sudo invocation."""
+@pytest.fixture
+def pip_install(tmp_path, monkeypatch):
+    """Provide a pip-installed venv at tmp_path/venv, run as root via sudo."""
     from pcileechfwgenerator.file_management import repo_manager
 
+    venv = tmp_path / "venv"
+    venv.mkdir()
     monkeypatch.setattr(repo_manager, "_is_source_checkout", lambda: False)
     monkeypatch.setattr(checker.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(checker.sys, "executable", "/my venv/bin/python")
-    monkeypatch.setattr(checker.sys, "prefix", "/my venv")
+    monkeypatch.setenv("SUDO_UID", "1000")
+    monkeypatch.setattr(checker.sys, "executable", str(venv / "bin" / "python"))
+    monkeypatch.setattr(checker.sys, "prefix", str(venv))
     installer = Mock()
     installer.read_text.return_value = "pip\n"
     monkeypatch.setattr(checker.metadata, "distribution", Mock(return_value=installer))
-    if sudo_user:
-        monkeypatch.setenv("SUDO_USER", sudo_user)
-    else:
-        monkeypatch.delenv("SUDO_USER", raising=False)
+    return venv
 
-    notice = checker.format_update_notice("0.24.9", "0.24.6")
-    assert ("sudo -E " in notice) == bool(sudo_user)
-    assert (
-        "'/my venv/bin/python' -m pip install --upgrade pcileechfwgenerator" in notice
-    )
-    installer.read_text.assert_called_once_with("INSTALLER")
+
+@pytest.mark.parametrize(("owner", "sudo"), [(0, True), (1000, False)])
+def test_pip_advice_uses_sudo_only_for_a_root_owned_venv(
+    pip_install, monkeypatch, owner, sudo
+):
+    """Use sudo only for a root-owned venv; it would leave root-owned files."""
+    real_stat = Path.stat
+
+    def stat(self, *args, **kwargs):
+        result = real_stat(self, *args, **kwargs)
+        return Mock(st_uid=owner) if self == pip_install else result
+
+    monkeypatch.setattr(Path, "stat", stat)
+    command = checker._get_upgrade_command()
+    assert command.startswith("sudo -E ") is sudo
+    assert command.endswith("-m pip install --upgrade pcileechfwgenerator")
+
+
+@pytest.mark.parametrize(
+    ("marker", "expected"),
+    [
+        ("pipx_metadata.json", "pipx upgrade pcileechfwgenerator"),
+        ("uv-receipt.toml", "uv tool upgrade pcileechfwgenerator"),
+    ],
+)
+def test_managed_app_installs_use_their_tool(pip_install, marker, expected):
+    """Detect pipx and uv tool venvs from their own metadata files."""
+    (pip_install / marker).write_text("", encoding="utf-8")
+    assert checker._get_upgrade_command() == expected
+
+
+@pytest.mark.parametrize(("has_git", "git_command"), [(True, True), (False, False)])
+def test_source_checkout_advice(tmp_path, monkeypatch, has_git, git_command):
+    """A git checkout pulls by path; an unpacked archive gets the releases page."""
+    from pcileechfwgenerator.file_management import repo_manager
+
+    root = tmp_path / "checkout"
+    (root / "src").mkdir(parents=True)
+    if has_git:
+        (root / ".git").mkdir()
+    monkeypatch.setattr(repo_manager, "_is_source_checkout", lambda: True)
+    monkeypatch.setattr(repo_manager, "_PACKAGE_ROOT", root / "src")
+    command = checker._get_upgrade_command()
+    if git_command:
+        assert command == f"git -C {root} pull --recurse-submodules"
+    else:
+        assert command == checker.RELEASES_URL
 
 
 @pytest.mark.parametrize(
@@ -115,11 +153,13 @@ def test_notice_uses_installer_and_sudo_state(monkeypatch, sudo_user):
     [
         ("v0.24.6", "v0.24.9", True),
         ("0.24.6.dev3+checkout", "0.24.9", True),
-        ("0.24.10.dev3", "0.24.10", False),
+        ("0.24.10.dev3", "0.24.10", True),
+        ("0.24.9rc1", "0.24.9", True),
+        ("0.24.9.post1.dev0+g71693f9", "0.24.9", False),
         ("0.24.10.dev3", "0.24.9", False),
         ("0.24.10+local", "0.24.10", False),
         ("0.24.10", "0.24.10+local", False),
-        ("0.24.10", "0.24.10.post1", False),
+        ("0.24.10", "0.24.10.post1", True),
         ("0.24.10", "0.25.0rc1", False),
         ("0.24.10", "0.25.0.dev4", False),
         ("unknown", "0.25.0", False),
@@ -127,7 +167,7 @@ def test_notice_uses_installer_and_sudo_state(monkeypatch, sudo_user):
     ],
 )
 def test_outdated_comparison(current, latest, outdated):
-    """Compare stable releases while ignoring same-base builds."""
+    """Offer newer final releases only; never pre-releases or local builds."""
     assert checker.is_newer_version(current, latest) is outdated
 
 
@@ -482,3 +522,27 @@ def test_broken_notifier_never_changes_the_result(monkeypatch, main_notices):
     monkeypatch.setattr(checker, "get_cached_update", Mock(side_effect=OSError))
     monkeypatch.setattr(checker, "prompt_for_update", Mock(side_effect=OSError))
     assert pcileech.main() == 7
+
+
+def test_cache_read_skips_non_files(tmp_path):
+    """A FIFO (or any non-file) at the cache path must not block startup."""
+    import os
+
+    fifo = tmp_path / "pcileechfwgenerator" / "version_check.json"
+    fifo.parent.mkdir()
+    os.mkfifo(fifo)
+    assert checker._read_cache(fifo) is None
+
+
+def test_root_refuses_symlinked_cache_dir(tmp_path, monkeypatch):
+    """Under sudo, root won't write through a symlink in the user's cache path."""
+    real = tmp_path / "elsewhere"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+    monkeypatch.setattr(checker.os, "geteuid", lambda: 0)
+    monkeypatch.setenv("SUDO_UID", "1000")
+    fetch = Mock(return_value="0.24.9")
+    monkeypatch.setattr(checker, "fetch_latest_version", fetch)
+    checker._refresh_cache(tmp_path / "link" / "pcileechfwgenerator" / "c.json")
+    fetch.assert_not_called()
+    assert not (real / "pcileechfwgenerator").exists()

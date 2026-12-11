@@ -84,14 +84,18 @@ def parse_version(version_str: str) -> tuple[int, ...]:
 
 
 def is_newer_version(current: str, latest: str) -> bool:
-    """Compare stable releases using PEP 440 and ignore same-base updates."""
+    """Return whether *latest* is a newer final release than *current* (PEP 440).
+
+    Pre-releases and local builds are never offered. Source checkouts built
+    after a tag carry a newer ``.postN.devM`` version, so they aren't flagged.
+    """
     local, remote = _parse_version(current), _parse_version(latest)
     return (
         local is not None
         and remote is not None
         and not remote.is_prerelease
+        and remote.local is None
         and local < remote
-        and local.base_version != remote.base_version
     )
 
 
@@ -108,6 +112,9 @@ def _cache_path() -> Path:
 
 def _read_cache(path: Path) -> tuple[datetime, str | None] | None:
     try:
+        # is_file() rules out FIFOs and devices, which could block the read.
+        if not path.is_file():
+            return None
         data = json.loads(path.read_text(encoding="utf-8"))
         checked_at = datetime.fromisoformat(data["last_check"])
         latest = data["latest_version"]
@@ -191,6 +198,12 @@ def _refresh_cache(path: Path) -> None:
 
         from ..telemetry import _give_to_sudo_user, _make_private_dirs
 
+        if _root_for_sudo_user() and os.path.realpath(path.parent) != os.path.abspath(
+            path.parent
+        ):
+            # Root must not create or write anything through a symlink in
+            # the user's cache path. realpath also resolves missing parts.
+            return
         _give_to_sudo_user(_make_private_dirs(path.parent))
         # Lock the directory so concurrent CLI processes share one refresh.
         fd = os.open(path.parent, os.O_RDONLY)
@@ -205,6 +218,11 @@ def _refresh_cache(path: Path) -> None:
             os.close(fd)
     except Exception:
         pass
+
+
+def _root_for_sudo_user() -> bool:
+    """Return whether this is root via sudo, inside the invoking user's HOME."""
+    return os.geteuid() == 0 and bool(os.environ.get("SUDO_UID"))
 
 
 def refresh_in_background(*, skip: bool = False) -> threading.Thread | None:
@@ -248,23 +266,29 @@ def get_cached_update(*, skip: bool = False) -> tuple[str, str] | None:
 
 def upgrade_command(
     *,
-    source_checkout: bool,
-    prefix: str,
-    installer: str | None,
     executable: str,
-    under_sudo: bool = False,
+    installer: str | None,
+    repo_root: str | None = None,
+    tool: str | None = None,
+    needs_sudo: bool = False,
 ) -> str:
-    """Choose the upgrade command using the install details supplied."""
+    """Choose the upgrade command for this install.
+
+    ``repo_root`` is set for a git source checkout, and ``tool`` is ``"pipx"``
+    or ``"uv"`` for an app those tools manage.
+    """
     try:
-        if source_checkout:
-            return "git pull --recurse-submodules"
-        if "/pipx/venvs/" in prefix:
+        if repo_root:
+            return f"git -C {shlex.quote(repo_root)} pull --recurse-submodules"
+        if tool == "pipx":
             return "pipx upgrade pcileechfwgenerator"
+        if tool == "uv":
+            return "uv tool upgrade pcileechfwgenerator"
         python = shlex.quote(executable)
         if installer == "uv":
             return f"uv pip install --upgrade --python {python} pcileechfwgenerator"
         if installer == "pip":
-            sudo = "sudo -E " if under_sudo else ""
+            sudo = "sudo -E " if needs_sudo else ""
             return f"{sudo}{python} -m pip install --upgrade pcileechfwgenerator"
     except Exception:
         pass
@@ -272,18 +296,36 @@ def upgrade_command(
 
 
 def _get_upgrade_command() -> str:
-    from ..file_management.repo_manager import _is_source_checkout
+    from ..file_management.repo_manager import _PACKAGE_ROOT, _is_source_checkout
 
+    repo_root = None
+    if _is_source_checkout():
+        root = _PACKAGE_ROOT.parent
+        if not (root / ".git").exists():
+            return RELEASES_URL  # an unpacked archive: nothing to pull
+        repo_root = str(root)
+    prefix = Path(sys.prefix)
+    tool = None
+    if (prefix / "pipx_metadata.json").is_file():
+        tool = "pipx"
+    elif (prefix / "uv-receipt.toml").is_file():
+        tool = "uv"
     try:
         installer = metadata.distribution(PACKAGE_NAME).read_text("INSTALLER")
     except Exception:
         installer = None
+    try:
+        # A venv the user owns is upgraded as the user; sudo would leave
+        # root-owned files in it.
+        needs_sudo = _root_for_sudo_user() and prefix.stat().st_uid == 0
+    except OSError:
+        needs_sudo = False
     return upgrade_command(
-        source_checkout=_is_source_checkout(),
-        prefix=sys.prefix,
-        installer=installer.strip().lower() if installer else None,
         executable=sys.executable,
-        under_sudo=os.geteuid() == 0 and bool(os.environ.get("SUDO_USER")),
+        installer=installer.strip().lower() if installer else None,
+        repo_root=repo_root,
+        tool=tool,
+        needs_sudo=needs_sudo,
     )
 
 
@@ -369,8 +411,10 @@ def check_for_updates(force: bool = False) -> tuple[str, bool] | None:
     try:
         if updates_suppressed():
             return None
+        thread = refresh_in_background()
+        if thread is not None and force:
+            thread.join(timeout=4.0)
         versions = _cached_versions()
-        refresh_in_background()
         if versions is not None:
             latest, current = versions
             return latest, is_newer_version(current, latest)
