@@ -255,6 +255,85 @@ VIVADO_LAUNCH_LICENSE_FIX = (
     "invoking user's ~/.Xilinx is used when XILINXD_LICENSE_FILE is unset."
 )
 
+SUPPORT_URL = "https://discord.gg/dwQfMNsb7W"
+DOCS_URL = "https://pcileechfwgenerator.voltcyclone.info/troubleshooting"
+
+# Users have no supported way to fix generated firmware by hand, and edits are
+# either overwritten by the next build or skip a check the bitstream needs.
+# Advice here tells them what they can change, or where to get help.
+REPORT_IT = (
+    f"ask on Discord ({SUPPORT_URL}) and attach error_report.txt"
+)
+DONT_EDIT = (
+    "Don't edit the generated files or the installed package to get past this: "
+    "the next build regenerates them, and a bitstream that skips a check may not "
+    "work on the target."
+)
+GENERATED_FIRMWARE_FIX = (
+    "This error is in the generated firmware, which points to a generator bug "
+    "or to edited generated files. Build again with an unmodified install; if "
+    f"it repeats, {REPORT_IT}."
+)
+TIMING_FIX = (
+    "The design missed timing for this donor on this board. Loosening the "
+    "constraints would give an unreliable bitstream; " + REPORT_IT + "."
+)
+RESOURCE_FIX = (
+    "The design doesn't fit this FPGA. Build for a larger board if your hardware "
+    f"is one (for example pcileech_100t484_x1); otherwise {REPORT_IT}."
+)
+BOARD_FIX = (
+    "The board's constraints ship with the tool. Check --board matches your "
+    "hardware; if it does, " + REPORT_IT + "."
+)
+IP_FIX = (
+    "Check your Vivado version is supported for this board (see the Vivado setup "
+    f"docs); if it is, {REPORT_IT}."
+)
+
+# What a user can do when a build gate refuses the build. Gates stop a
+# bitstream that would misbehave, so none of these say how to get around one.
+_GATE_GUIDANCE = {
+    "timing": TIMING_FIX,
+    "bus_skew": TIMING_FIX,
+    "clock_coverage": (
+        "A build gate found a clock problem in the generated design for this "
+        f"board. It can't be fixed by hand; {REPORT_IT}."
+    ),
+    "drc": (
+        "A design rule check failed for this board. It can't be fixed by hand; "
+        f"{REPORT_IT}."
+    ),
+    "cdc": (
+        "A clock-domain-crossing check failed for this board. It can't be fixed "
+        f"by hand; {REPORT_IT}."
+    ),
+    "pcie_contract": (
+        "The board's PCIe settings don't match what this version expects. "
+        "Reinstall the tool (pip install --force-reinstall pcileechfwgenerator) "
+        f"so the board files are unmodified; if it repeats, {REPORT_IT}."
+    ),
+    "msix_layout": (
+        "The generated MSI-X layout doesn't match the donor. This is a generator "
+        f"problem; {REPORT_IT}."
+    ),
+    "donor_ip_override": (
+        "Vivado's PCIe IP refused a value from the donor. " + IP_FIX
+    ),
+    "requester": (
+        "The donor's requester capabilities can't be matched on this board; the "
+        "message names the setting. Editing the build won't produce a working "
+        f"bitstream; {REPORT_IT} and mention the board."
+    ),
+    "ip_import": (
+        "Vivado couldn't import the staged PCIe IP. " + IP_FIX
+    ),
+    "other": (
+        f"A build check failed. Build again with an unmodified install; if it "
+        f"repeats, {REPORT_IT}."
+    ),
+}
+
 
 class VivadoErrorParser:
     """Parser for Vivado log files and error messages."""
@@ -314,24 +393,6 @@ class VivadoErrorParser:
             r"ERROR: \[Vivado 12-(\d+)\] (.*file.*not found.*)",
             r"ERROR: \[Coretcl 2-(\d+)\] (.*file.*)",
         ],
-    }
-
-    # PCILeech-specific error fixes
-    ERROR_FIXES = {
-        "Synth 8-6859": "Multi-driven net - check PCIe configuration space shadow logic or TLP handling",
-        "Timing 38-282": "Add PCIe clock constraints or optimize TLP processing pipeline",
-        "Place 30-640": "Reduce PCILeech logic complexity or use a larger FPGA (pcileech_100t484_x1)",
-        "Route 35-39": "PCIe routing congestion - review pin assignments or use different board",
-        "Vivado 12-4739": "PCIe timing not met - check clock constraints and TLP timing",
-        "Common 17-349": "Check Vivado license for PCIe IP core generation",
-        "HDL 9-806": "SystemVerilog syntax error in generated PCILeech modules",
-        "Coretcl 2-1": "TCL script error in PCILeech build process",
-        "Synth 8-3331": "Check PCIe configuration space register definitions",
-        "Synth 8-3332": "Verify PCIe capability structure generation",
-        "Place 30-574": "PCIe IP core placement failed - check FPGA part compatibility",
-        "Route 35-7": "PCIe differential pair routing failed - verify board constraints",
-        "DRC 23-20": "PCIe I/O standard mismatch - check board-specific constraints",
-        "IP_Flow 19-3664": "PCIe IP core generation failed - verify Vivado version compatibility",
     }
 
     # PCILeech-specific error patterns and context
@@ -409,7 +470,12 @@ class VivadoErrorParser:
             gate = classify_gate(line)
             if gate or line in RUN_FAILURE_STEPS:
                 category = _GATE_CATEGORIES.get(gate, VivadoErrorType.UNKNOWN_ERROR)
-                return VivadoError(category, ErrorSeverity.ERROR, line)
+                return VivadoError(
+                    category,
+                    ErrorSeverity.ERROR,
+                    line,
+                    suggested_fix=_GATE_GUIDANCE.get(gate or ""),
+                )
             return None
 
         level, message_id, message = diagnostic.groups()
@@ -463,20 +529,11 @@ class VivadoErrorParser:
             int(groups[3]) if len(groups) > 3 and groups[3].isdigit() else None
         )
 
-        # Get suggested fix with PCILeech context
-        error_code = groups[0] if groups else ""
-        suggested_fix = self.ERROR_FIXES.get(
-            f"{error_type.value.title()} {error_code}", None
-        )
-
         # Enhance message with PCILeech context if applicable
         enhanced_message = self._add_pcileech_context(message, file_path)
-
-        # Get PCILeech-specific fix if available
-        if not suggested_fix:
-            suggested_fix = self._get_pcileech_specific_fix(
-                message, file_path, error_type
-            )
+        suggested_fix = self._get_pcileech_specific_fix(
+            message, file_path, error_type
+        )
 
         return VivadoError(
             error_type=error_type,
@@ -513,114 +570,25 @@ class VivadoErrorParser:
     def _get_pcileech_specific_fix(
         self, message: str, file_path: Optional[str], error_type: VivadoErrorType
     ) -> Optional[str]:
-        """Get PCILeech-specific fix suggestions based on context."""
+        """Say what the user can do about one Vivado error.
+
+        Users can't fix generated firmware by hand, so this never suggests
+        editing RTL, constraints or IP; it points at their options or support.
+        """
         message_lower = message.lower()
-        file_lower = file_path.lower() if file_path else ""
-
-        # PCILeech-specific error patterns and fixes
-        pcileech_fixes = {
-            # Configuration space errors
-            (
-                "multi-driven",
-                "cfgspace",
-            ): "Check configuration space shadow logic - ensure only one driver per register",
-            (
-                "multi-driven",
-                "cfg_mgmt",
-            ): "Verify PCIe configuration management interface connections",
-            # TLP processing errors
-            (
-                "undefined",
-                "tlp",
-            ): "Check TLP (Transaction Layer Packet) signal definitions in PCILeech modules",
-            (
-                "width mismatch",
-                "tlp",
-            ): "Verify TLP data width matches PCIe IP core configuration (128-bit expected)",
-            # BAR controller errors
-            (
-                "multi-driven",
-                "bar",
-            ): "Check Base Address Register (BAR) controller logic for conflicting drivers",
-            (
-                "undefined",
-                "bar",
-            ): "Verify BAR controller signal definitions and PCIe address mapping",
-            # MSI-X errors
-            (
-                "undefined",
-                "msix",
-            ): "Check MSI-X interrupt table definitions and capability structure",
-            (
-                "width mismatch",
-                "msix",
-            ): "Verify MSI-X table entry width and interrupt vector assignments",
-            # Option ROM errors
-            (
-                "undefined",
-                "option_rom",
-            ): "Check Option ROM controller signal definitions and SPI flash interface",
-            (
-                "multi-driven",
-                "option_rom",
-            ): "Verify Option ROM window control logic for conflicting access",
-            # Power management errors
-            (
-                "undefined",
-                "pmcsr",
-            ): "Check Power Management Control/Status Register stub implementation",
-            ("multi-driven", "pmcsr"): "Verify power state control logic in PMCSR stub",
-            # Timing-specific PCILeech fixes
-            (
-                "timing",
-                "pcie",
-            ): "Add PCIe clock constraints - check if 100MHz/125MHz/250MHz clocks are properly constrained",
-            (
-                "timing",
-                "tlp",
-            ): "Optimize TLP processing pipeline - consider adding pipeline registers",
-            # Resource-specific PCILeech fixes
-            (
-                "utilization",
-                "",
-            ): "Use a larger board (pcileech_100t484_x1) or reduce logic usage",
-            (
-                "placement",
-                "pcie",
-            ): "Check PCIe IP core placement - ensure it's placed near PCIe pins",
-        }
-
-        # Check for specific patterns
-        for (pattern, context), fix in pcileech_fixes.items():
-            if pattern in message_lower and (not context or context in file_lower):
-                return fix
-
-        # General PCILeech fixes by error type
-        if error_type == VivadoErrorType.SYNTAX_ERROR:
-            if "pcileech" in file_lower:
-                return "Check generated PCILeech SystemVerilog modules for syntax issues - may need to regenerate"
-
-        elif error_type == VivadoErrorType.TIMING_ERROR:
-            if any(term in file_lower for term in ["pcie", "tlp", "cfg"]):
-                return "PCIe timing violation - check clock domain crossings and add appropriate constraints"
-
-        elif error_type == VivadoErrorType.RESOURCE_ERROR:
-            return "PCILeech design too large - use a larger board (pcileech_100t484_x1) or reduce the feature set"
-
-        elif error_type == VivadoErrorType.CONSTRAINT_ERROR:
-            return (
-                "Check board-specific constraints for PCIe pins and clocks in XDC file"
-            )
-
-        elif error_type == VivadoErrorType.IP_ERROR:
-            return "PCIe IP core issue - verify Vivado version supports your target board's PCIe configuration"
-
-        elif error_type == VivadoErrorType.LICENSING_ERROR:
+        if error_type == VivadoErrorType.LICENSING_ERROR:
             if "cannot be launched" in message_lower:
                 return VIVADO_LAUNCH_LICENSE_FIX
             return "Check that your Vivado license covers the target FPGA part"
-
-        return None
+        return {
+            VivadoErrorType.SYNTAX_ERROR: GENERATED_FIRMWARE_FIX,
+            VivadoErrorType.TIMING_ERROR: TIMING_FIX,
+            VivadoErrorType.RESOURCE_ERROR: RESOURCE_FIX,
+            VivadoErrorType.CONSTRAINT_ERROR: BOARD_FIX,
+            VivadoErrorType.IP_ERROR: IP_FIX,
+            VivadoErrorType.IMPLEMENTATION_ERROR: BOARD_FIX,
+            VivadoErrorType.BITSTREAM_ERROR: BOARD_FIX,
+        }.get(error_type)
 
 
 class VivadoErrorReporter:
@@ -875,58 +843,20 @@ class VivadoErrorReporter:
         error_types = set(error.error_type for error in errors)
 
         recommendations = {
-            VivadoErrorType.SYNTAX_ERROR: [
-                "Review generated PCILeech SystemVerilog modules for syntax issues",
-                "Check TLP processing logic and PCIe configuration space definitions",
-                "Verify module declarations in pcileech_tlps128_* files",
-                "Regenerate firmware if syntax errors persist in generated code",
-            ],
-            VivadoErrorType.TIMING_ERROR: [
-                "Add PCIe clock constraints (100MHz, 125MHz, 250MHz) to XDC file",
-                "Optimize TLP processing pipeline - add registers to critical paths",
-                "Check clock domain crossings between PCIe and user logic",
-                "Consider reducing PCILeech feature complexity for timing closure",
-            ],
-            VivadoErrorType.RESOURCE_ERROR: [
-                "Use a larger FPGA board: pcileech_100t484_x1 (Artix-7 100T) instead of pcileech_75t484_x1",
-                "Reduce PCILeech feature set (disable MSI-X, Option ROM, or advanced features)",
-                "Optimize configuration space shadow logic resource usage",
-                "Consider using block RAM for large data structures",
-            ],
-            VivadoErrorType.CONSTRAINT_ERROR: [
-                "Check board-specific PCIe pin assignments in XDC file",
-                "Verify PCIe differential pair constraints for your target board",
-                "Add missing clock constraints for PCIe reference clocks",
-                "Review I/O standards for PCIe pins (LVDS, HSTL, etc.)",
-            ],
-            VivadoErrorType.IP_ERROR: [
-                "Regenerate PCIe IP core for your Vivado version and target board",
-                "Check PCIe IP core configuration (lanes, speed, device/endpoint mode)",
-                "Verify PCIe IP core licensing for your FPGA family",
-                "Ensure PCIe IP core version matches your board's capabilities",
-            ],
+            VivadoErrorType.SYNTAX_ERROR: [GENERATED_FIRMWARE_FIX],
+            VivadoErrorType.TIMING_ERROR: [TIMING_FIX],
+            VivadoErrorType.RESOURCE_ERROR: [RESOURCE_FIX],
+            VivadoErrorType.CONSTRAINT_ERROR: [BOARD_FIX],
+            VivadoErrorType.IP_ERROR: [IP_FIX],
             VivadoErrorType.LICENSING_ERROR: [
                 "Vivado 2026.1 and newer need a license even for the free tier: "
                 "generate a free BASIC license or use Vivado 2025.2",
                 "Under sudo, put the license in your own ~/.Xilinx folder or set "
                 "XILINXD_LICENSE_FILE; root's ~/.Xilinx is also searched",
-                "Check Vivado license for PCIe IP core generation",
                 "Verify license supports your target FPGA family (7-series, UltraScale+)",
-                "Contact system administrator for PCIe IP core license issues",
-                "Consider using different board if license doesn't support current FPGA",
             ],
-            VivadoErrorType.IMPLEMENTATION_ERROR: [
-                "Review PCIe placement and routing for your board",
-                "Check if PCILeech design fits target FPGA resources",
-                "Optimize critical PCIe signal routing",
-                "Consider placement constraints for PCIe IP core",
-            ],
-            VivadoErrorType.BITSTREAM_ERROR: [
-                "Check DRC violations related to PCIe configuration",
-                "Verify PCIe I/O standards and voltage levels",
-                "Review bitstream configuration for PCIe functionality",
-                "Check for conflicting PCIe pin assignments",
-            ],
+            VivadoErrorType.IMPLEMENTATION_ERROR: [BOARD_FIX],
+            VivadoErrorType.BITSTREAM_ERROR: [BOARD_FIX],
         }
 
         for error_type in error_types:
@@ -937,6 +867,11 @@ class VivadoErrorReporter:
                     lines.append(f"  • {rec}")
                 lines.append("")
 
+        lines.append(f"{self.formatter.bold('Need help?')}")
+        lines.append(f"  • {DONT_EDIT}")
+        lines.append(f"  • Troubleshooting: {DOCS_URL}")
+        lines.append(f"  • Discord: {SUPPORT_URL} (attach error_report.txt)")
+        lines.append("")
         return lines
 
     def _strip_ansi_codes(self, text: str) -> str:
