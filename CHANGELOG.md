@@ -7,11 +7,25 @@ from conventional-commit messages by git-cliff.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.24.8] - 2026-12-11
+
+### Bug Fixes
+
+- Give users guidance or support on build failures, never edit advice ([#742](https://github.com/voltcyclone/PCILeechFWGenerator/pull/742)) (bca5051)
+
+### Features
+
+- Report the donor's requester bits; name the field a requester gate rejects ([#741](https://github.com/voltcyclone/PCILeechFWGenerator/pull/741)) (81a9817)
+
 ## [0.24.7] - 2026-12-10
 
 ### Bug Fixes
 
 - Refuse to build without the board submodule; tell pip installs to reinstall ([#740](https://github.com/voltcyclone/PCILeechFWGenerator/pull/740)) (b347c04)
+
+### Documentation
+
+- Release v0.24.7 *(changelog)* (9c96be7)
 
 ## [0.24.6] - 2026-12-10
 
