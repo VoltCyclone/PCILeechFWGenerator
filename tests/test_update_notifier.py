@@ -1,0 +1,484 @@
+"""Exercise the cached update notices through their CLI and TUI entry points."""
+
+import io
+import json
+import sys
+from datetime import datetime, timedelta
+from threading import Event
+from unittest.mock import Mock, call
+
+import pcileech
+
+from pcileechfwgenerator.cli import version_checker as checker
+
+import pytest
+
+BUILD_ARGS = ["build", "--board", "pcileech_35t325_x1"]
+
+
+@pytest.fixture(autouse=True)
+def notifier_env(tmp_path, monkeypatch):
+    """Use an isolated cache and ensure any release requests are mocked."""
+    for var in ("CI", "DO_NOT_TRACK", checker.DISABLE_UPDATE_CHECK_ENV):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.delenv(checker.VERSION_SOURCE_ENV, raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr(checker, "CONTAINER_MARKERS", ())
+    monkeypatch.setattr(checker.metadata, "version", lambda name: "0.24.6")
+    monkeypatch.setattr(checker, "urlopen", Mock(side_effect=AssertionError))
+
+
+@pytest.fixture
+def write_cache(tmp_path):
+    """Write the old cache schema, including its previously computed status."""
+    path = tmp_path / "pcileechfwgenerator" / "version_check.json"
+
+    def write(*, age=timedelta(), latest="0.24.9"):
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "last_check": (datetime.now() - age).isoformat(),
+                    "latest_version": latest,
+                    "current_version": "0.24.1",
+                    "update_available": latest == "0.24.6",
+                }
+            ),
+            encoding="utf-8",
+        )
+        return path
+
+    return write
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({"source_checkout": True}, "git pull --recurse-submodules"),
+        (
+            {"prefix": "/home/user/.local/share/pipx/venvs/pkg"},
+            "pipx upgrade pcileechfwgenerator",
+        ),
+        (
+            {"installer": "uv"},
+            "uv pip install --upgrade --python '/my venv/bin/python' "
+            "pcileechfwgenerator",
+        ),
+        ({}, "'/my venv/bin/python' -m pip install --upgrade pcileechfwgenerator"),
+        (
+            {"under_sudo": True},
+            "sudo -E '/my venv/bin/python' -m pip install --upgrade "
+            "pcileechfwgenerator",
+        ),
+        ({"installer": None}, checker.RELEASES_URL),
+        ({"installer": "deb"}, checker.RELEASES_URL),
+    ],
+)
+def test_upgrade_command(options, expected):
+    """Select and quote the upgrade command for the active install type."""
+    install = {
+        "source_checkout": False,
+        "prefix": "/my venv",
+        "installer": "pip",
+        "executable": "/my venv/bin/python",
+    }
+    assert checker.upgrade_command(**(install | options)) == expected
+
+
+@pytest.mark.parametrize("sudo_user", [None, "user"])
+def test_notice_uses_installer_and_sudo_state(monkeypatch, sudo_user):
+    """Resolve INSTALLER metadata and detect a sudo invocation."""
+    from pcileechfwgenerator.file_management import repo_manager
+
+    monkeypatch.setattr(repo_manager, "_is_source_checkout", lambda: False)
+    monkeypatch.setattr(checker.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(checker.sys, "executable", "/my venv/bin/python")
+    monkeypatch.setattr(checker.sys, "prefix", "/my venv")
+    installer = Mock()
+    installer.read_text.return_value = "pip\n"
+    monkeypatch.setattr(checker.metadata, "distribution", Mock(return_value=installer))
+    if sudo_user:
+        monkeypatch.setenv("SUDO_USER", sudo_user)
+    else:
+        monkeypatch.delenv("SUDO_USER", raising=False)
+
+    notice = checker.format_update_notice("0.24.9", "0.24.6")
+    assert ("sudo -E " in notice) == bool(sudo_user)
+    assert (
+        "'/my venv/bin/python' -m pip install --upgrade pcileechfwgenerator" in notice
+    )
+    installer.read_text.assert_called_once_with("INSTALLER")
+
+
+@pytest.mark.parametrize(
+    ("current", "latest", "outdated"),
+    [
+        ("v0.24.6", "v0.24.9", True),
+        ("0.24.6.dev3+checkout", "0.24.9", True),
+        ("0.24.10.dev3", "0.24.10", False),
+        ("0.24.10.dev3", "0.24.9", False),
+        ("0.24.10+local", "0.24.10", False),
+        ("0.24.10", "0.24.10+local", False),
+        ("0.24.10", "0.24.10.post1", False),
+        ("0.24.10", "0.25.0rc1", False),
+        ("0.24.10", "0.25.0.dev4", False),
+        ("unknown", "0.25.0", False),
+        ("0.24.10", "invalid release", False),
+    ],
+)
+def test_outdated_comparison(current, latest, outdated):
+    """Compare stable releases while ignoring same-base builds."""
+    assert checker.is_newer_version(current, latest) is outdated
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "suppressed"),
+    [
+        ("PCILEECH_DISABLE_UPDATE_CHECK", "0", True),
+        ("PCILEECH_DISABLE_UPDATE_CHECK", "", False),
+        ("DO_NOT_TRACK", "1", True),
+        ("DO_NOT_TRACK", "0", False),
+        ("CI", "", True),
+        ("CI", "false", True),
+    ],
+)
+def test_environment_suppression(monkeypatch, name, value, suppressed):
+    """Apply the defined semantics for each environment variable."""
+    monkeypatch.setenv(name, value)
+    assert checker.updates_suppressed() is suppressed
+
+
+def test_flag_suppresses_cached_notice_and_refresh(write_cache):
+    """Silence update activity when the opt-out flag is present."""
+    write_cache()
+    assert checker.updates_suppressed(skip=True)
+    assert checker.get_cached_update(skip=True) is None
+    assert checker.refresh_in_background(skip=True) is None
+
+
+@pytest.mark.parametrize("marker_name", [".containerenv", ".dockerenv"])
+def test_container_suppression(tmp_path, monkeypatch, marker_name):
+    """Suppress notices and refreshes inside either kind of container."""
+    marker = tmp_path / marker_name
+    monkeypatch.setattr(checker, "CONTAINER_MARKERS", (marker,))
+    assert not checker.updates_suppressed()
+    marker.touch()
+    assert checker.updates_suppressed()
+
+
+def test_fresh_cache(write_cache, monkeypatch):
+    """Read a known update without starting a fetch for a fresh cache."""
+    write_cache()
+    fetch = Mock()
+    monkeypatch.setattr(checker, "fetch_latest_version", fetch)
+    assert checker.get_cached_update() == ("0.24.9", "0.24.6")
+    assert checker.refresh_in_background() is None
+    fetch.assert_not_called()
+
+
+def test_current_version_recomputed(write_cache):
+    """Ignore update decisions recorded by a different installed version."""
+    write_cache(latest="0.24.6")
+    assert checker.get_cached_update() is None
+
+
+@pytest.mark.parametrize("cache_state", ["missing", "stale", "corrupt", "unreadable"])
+def test_refresh_cache(cache_state, write_cache, monkeypatch):
+    """Fetch in a daemon thread and replace a stale or unusable cache."""
+    if cache_state == "stale":
+        write_cache(age=timedelta(hours=25))
+        assert checker.get_cached_update() == ("0.24.9", "0.24.6")
+    elif cache_state == "corrupt":
+        write_cache().write_text("{invalid", encoding="utf-8")
+        assert checker.get_cached_update() is None
+    elif cache_state == "unreadable":
+        path = write_cache()
+        path.unlink()
+        path.mkdir()
+        assert checker.get_cached_update() is None
+        path.rmdir()
+    else:
+        assert checker.get_cached_update() is None
+
+    started, finish = Event(), Event()
+
+    def fetch():
+        started.set()
+        assert finish.wait(3)
+        return "0.25.0"
+
+    monkeypatch.setattr(checker, "fetch_latest_version", fetch)
+    worker = checker.refresh_in_background()
+    assert worker is not None and worker.daemon
+    try:
+        assert started.wait(3)
+        concurrent_worker = checker.refresh_in_background()
+        assert concurrent_worker is not None
+        concurrent_worker.join(3)
+        assert not concurrent_worker.is_alive()
+    finally:
+        finish.set()
+        worker.join(3)
+    assert not worker.is_alive()
+    assert checker.get_cached_update() == ("0.25.0", "0.24.6")
+    assert checker.refresh_in_background() is None
+
+
+@pytest.mark.parametrize("cache_exists", [True, False])
+def test_failed_refresh_is_throttled(write_cache, monkeypatch, cache_exists):
+    """Keep known releases and avoid retrying an outage on every invocation."""
+    if cache_exists:
+        write_cache(age=timedelta(days=2))
+    monkeypatch.setattr(checker, "fetch_latest_version", Mock(return_value=None))
+    worker = checker.refresh_in_background()
+    assert worker is not None
+    worker.join(3)
+    assert not worker.is_alive()
+    assert checker.refresh_in_background() is None
+    checker.fetch_latest_version.assert_called_once_with()
+    assert checker.get_cached_update() == (
+        ("0.24.9", "0.24.6") if cache_exists else None
+    )
+
+
+def test_sudo_cache_ownership(tmp_path, monkeypatch):
+    """Hand over every created cache directory and the replacement file."""
+    cache_home = tmp_path / "user-cache"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
+    monkeypatch.setenv("SUDO_UID", "123")
+    monkeypatch.setenv("SUDO_GID", "456")
+    monkeypatch.setattr(checker.os, "geteuid", lambda: 0)
+    chown = Mock()
+    monkeypatch.setattr(checker.os, "chown", chown)
+    monkeypatch.setattr(checker, "fetch_latest_version", lambda: "0.24.9")
+
+    worker = checker.refresh_in_background()
+    assert worker is not None
+    worker.join(3)
+    assert not worker.is_alive()
+    assert checker.get_cached_update() == ("0.24.9", "0.24.6")
+    project_cache = cache_home / "pcileechfwgenerator"
+    assert chown.call_count == 3
+    assert chown.call_args_list[:2] == [
+        call(cache_home, 123, 456, follow_symlinks=False),
+        call(project_cache, 123, 456, follow_symlinks=False),
+    ]
+    temporary_file, uid, gid = chown.call_args.args
+    assert temporary_file.parent == project_cache
+    assert not temporary_file.exists()
+    assert (uid, gid) == (123, 456)
+
+
+@pytest.mark.parametrize(
+    ("override", "pypi_version", "urls", "expected"),
+    [
+        (None, "0.24.9", [checker.PYPI_API_URL], "0.24.9"),
+        (None, None, [checker.PYPI_API_URL, checker.GITHUB_API_URL], "0.25.0"),
+        ("auto", "0.26.0rc1", [checker.PYPI_API_URL, checker.GITHUB_API_URL], "0.25.0"),
+        ("github", "0.24.9", [checker.GITHUB_API_URL], "0.25.0"),
+        ("pypi", None, [checker.PYPI_API_URL], None),
+    ],
+)
+def test_release_source_order(monkeypatch, override, pypi_version, urls, expected):
+    """Send the generic User-Agent to PyPI and the GitHub fallback."""
+    if override is not None:
+        monkeypatch.setenv(checker.VERSION_SOURCE_ENV, override)
+    requests = []
+
+    def urlopen(request, *, timeout):
+        requests.append(request.full_url)
+        assert request.get_header("User-agent") == "pcileechfwgenerator-version-check/1"
+        assert timeout == 3
+        if request.full_url == checker.PYPI_API_URL:
+            if pypi_version is None:
+                raise OSError("PyPI unavailable")
+            payload = {"info": {"version": pypi_version}}
+        else:
+            payload = {"tag_name": "v0.25.0"}
+        return io.BytesIO(json.dumps(payload).encode())
+
+    monkeypatch.setattr(checker, "urlopen", urlopen)
+    assert checker.fetch_latest_version() == expected
+    assert requests == urls
+
+
+@pytest.fixture
+def main_notices(write_cache, monkeypatch):
+    """Stub dispatch prerequisites and capture the notifier log calls."""
+    write_cache()
+    monkeypatch.setattr(pcileech, "_configure_telemetry", Mock())
+    monkeypatch.setattr(pcileech, "setup_logging", Mock())
+    monkeypatch.setattr(pcileech.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(pcileech, "check_sudo", lambda: True)
+    monkeypatch.setattr(pcileech, "check_vfio_requirements", lambda: True)
+    monkeypatch.setattr(checker, "_get_upgrade_command", lambda: "upgrade-command")
+    monkeypatch.setattr(checker, "refresh_in_background", Mock())
+    info, warning = Mock(), Mock()
+    monkeypatch.setattr(checker, "log_info_safe", info)
+    monkeypatch.setattr(checker, "log_warning_safe", warning)
+    return info, warning
+
+
+@pytest.mark.parametrize("tty", [True, False])
+@pytest.mark.parametrize("code", [0, 7])
+def test_cli_dispatch_notices(monkeypatch, main_notices, tty, code):
+    """Show startup notices on a TTY and build failures on either stream type."""
+    info, warning = main_notices
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: tty)
+    monkeypatch.setattr(
+        sys, "argv", ["pcileech", "--skip-requirements-check", *BUILD_ARGS]
+    )
+    monkeypatch.setattr(pcileech, "handle_build", Mock(return_value=code))
+    assert pcileech.main() == code
+    checker.refresh_in_background.assert_called_once_with()
+    assert info.call_count == int(tty)
+    assert warning.call_count == int(bool(code))
+    if tty:
+        assert info.call_args.kwargs["prefix"] == "VERSION"
+        assert "0.24.9 is available" in info.call_args.kwargs["notice"]
+    if code:
+        assert warning.call_args.kwargs["prefix"] == "VERSION"
+        assert "before reporting it" in warning.call_args.kwargs["notice"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [["capture", "validate", "--input", "."], ["flash", "file.bit"], ["check"]],
+)
+def test_cli_failure_routing(monkeypatch, main_notices, command):
+    """Log failures for all relevant routed handlers."""
+    _, warning = main_notices
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: False)
+    monkeypatch.setattr(
+        sys, "argv", ["pcileech", "--skip-requirements-check", *command]
+    )
+    monkeypatch.setattr(pcileech, f"handle_{command[0]}", Mock(return_value=13))
+    assert pcileech.main() == 13
+    warning.assert_called_once()
+
+
+def test_cli_preserves_handler_exception(monkeypatch, main_notices):
+    """Keep the original exception after logging a failure notice."""
+    _, warning = main_notices
+    error = RuntimeError("broken build")
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: False)
+    monkeypatch.setattr(
+        sys, "argv", ["pcileech", "--skip-requirements-check", *BUILD_ARGS]
+    )
+    monkeypatch.setattr(pcileech, "handle_build", Mock(side_effect=error))
+    with pytest.raises(RuntimeError) as caught:
+        pcileech.main()
+    assert caught.value is error
+    warning.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--skip-version-check", *BUILD_ARGS],
+        [*BUILD_ARGS, "--skip-version-check"],
+        ["capture", "--skip-version-check", "validate", "--input", "."],
+        ["capture", "validate", "--input", ".", "--skip-version-check"],
+    ],
+)
+def test_cli_skip_version_check(monkeypatch, main_notices, arguments):
+    """Apply the flag before or after a command and its nested action."""
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    monkeypatch.setattr(
+        sys, "argv", ["pcileech", "--skip-requirements-check", *arguments]
+    )
+    monkeypatch.setattr(pcileech, "handle_build", Mock(return_value=7))
+    monkeypatch.setattr(pcileech, "handle_capture", Mock(return_value=7))
+    assert pcileech.main() == 7
+    for log in main_notices:
+        log.assert_not_called()
+    checker.refresh_in_background.assert_not_called()
+
+
+@pytest.mark.parametrize("tty", [True, False])
+def test_version_command_shows_cached_status_once(monkeypatch, main_notices, tty):
+    """Show the explicit version status even when stderr is piped."""
+    info, warning = main_notices
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: tty)
+    monkeypatch.setattr(
+        sys, "argv", ["pcileech", "--skip-requirements-check", "version"]
+    )
+    assert pcileech.main() == 0
+    info.assert_called_once()
+    warning.assert_not_called()
+    checker.refresh_in_background.assert_called_once()
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_tui_update_notice(monkeypatch, main_notices, skip):
+    """Show a cached notice in Textual and honor the shared opt-outs."""
+    from pcileechfwgenerator.tui import main as tui_main
+
+    if skip:
+        monkeypatch.setenv(checker.DISABLE_UPDATE_CHECK_ENV, "1")
+    app = Mock()
+    monkeypatch.setattr(tui_main.asyncio, "create_task", Mock())
+    tui_main.PCILeechTUI.on_mount(app)
+    app.call_after_refresh.assert_called_once_with(app._initialize_app)
+    if skip:
+        app.notify.assert_not_called()
+        checker.refresh_in_background.assert_not_called()
+    else:
+        app.notify.assert_called_once()
+        assert app.notify.call_args.kwargs == {"severity": "warning", "timeout": 10}
+        assert "0.24.9 is available" in app.notify.call_args.args[0]
+        checker.refresh_in_background.assert_called_once_with()
+
+
+def test_tui_flag_propagates_to_app_and_children(monkeypatch, main_notices):
+    """Apply the session opt-out while the TUI and its build subprocess run."""
+    from pcileechfwgenerator.tui import main as tui_main
+
+    def run():
+        assert checker.updates_suppressed()
+
+    monkeypatch.setattr(pcileech, "safe_import_with_fallback", Mock())
+    monkeypatch.setattr(tui_main, "PCILeechTUI", lambda: Mock(run=run))
+    args = pcileech.create_parser().parse_args(["tui", "--skip-version-check"])
+    assert not checker.updates_suppressed()
+    assert pcileech.handle_tui(args) == 0
+    assert not checker.updates_suppressed()
+
+
+def test_version_status_waits_for_stale_refresh(write_cache, monkeypatch):
+    """`pcileech version` waits briefly so its short run still refreshes."""
+    path = write_cache(age=timedelta(days=2), latest="0.24.6")
+    monkeypatch.setattr(checker, "fetch_latest_version", lambda: "0.24.9")
+    monkeypatch.setattr(checker, "_get_upgrade_command", lambda: "upgrade-command")
+    info = Mock()
+    monkeypatch.setattr(checker, "log_info_safe", info)
+    checker.report_update_status()
+    assert json.loads(path.read_text())["latest_version"] == "0.24.9"
+    assert "0.24.9 is available" in info.call_args.kwargs["notice"]
+
+
+@pytest.mark.parametrize(
+    ("latest", "expected"),
+    [("0.24.6", "Up to date"), (None, "Could not check")],
+)
+def test_version_status_without_update(write_cache, monkeypatch, latest, expected):
+    """Say plainly when the install is current or the check failed."""
+    if latest is not None:
+        write_cache(latest=latest)
+    monkeypatch.setattr(checker, "fetch_latest_version", lambda: None)
+    info = Mock()
+    monkeypatch.setattr(checker, "log_info_safe", info)
+    checker.report_update_status()
+    assert expected in info.call_args.args[1]
+
+
+def test_broken_notifier_never_changes_the_result(monkeypatch, main_notices):
+    """A notifier failure must not break dispatch or the exit code."""
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    monkeypatch.setattr(
+        sys, "argv", ["pcileech", "--skip-requirements-check", *BUILD_ARGS]
+    )
+    monkeypatch.setattr(pcileech, "handle_build", Mock(return_value=7))
+    monkeypatch.setattr(checker, "get_cached_update", Mock(side_effect=OSError))
+    monkeypatch.setattr(checker, "prompt_for_update", Mock(side_effect=OSError))
+    assert pcileech.main() == 7

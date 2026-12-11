@@ -656,6 +656,7 @@ Environment Variables:
         help="Skip automatic requirements checking",
     )
     _add_error_reporting_flags(parser, default=False)
+    _add_version_check_flag(parser, default=False)
 
     # Auto-detect command from script name for console scripts
     auto_command = None
@@ -927,6 +928,7 @@ Environment Variables:
         *capture_actions.choices.values(),
     ]:
         _add_error_reporting_flags(subparser, default=argparse.SUPPRESS)
+        _add_version_check_flag(subparser, default=argparse.SUPPRESS)
 
     return parser
 
@@ -948,6 +950,18 @@ def _add_error_reporting_flags(parser, *, default) -> None:
         action="store_true",
         default=default,
         help="Disable anonymous error and build success reports for this run.",
+    )
+
+
+def _add_version_check_flag(parser, *, default) -> None:
+    parser.add_argument(
+        "--skip-version-check",
+        action="store_true",
+        default=default,
+        help=(
+            "Don't check for or show newer releases this run. "
+            "PCILEECH_DISABLE_UPDATE_CHECK=1 does the same for every run."
+        ),
     )
 
 
@@ -1060,6 +1074,8 @@ def main():
             return 1
         _configure_telemetry(args)
 
+    cached_update = _startup_update_notice(args)
+
     # Check sudo requirements for hardware operations (Linux only)
     needs_hardware = (args.command in ["build", "check"] and not offline_request) or (
         args.command == "capture" and args.capture_action == "collect"
@@ -1090,28 +1106,66 @@ def main():
         )
         return 1
 
-    # Route to appropriate handler with safe imports
+    handlers = {
+        "capture": handle_capture,
+        "build": handle_build,
+        "tui": handle_tui,
+        "flash": handle_flash,
+        "check": handle_check,
+        "version": handle_version,
+        "donor-template": handle_donor_template,
+    }
+    handler = handlers.get(args.command)
+    if handler is None:
+        parser.print_help()
+        return 1
+
+    result = 1  # Also emit the nudge when the handler raises.
     try:
-        if args.command == "capture":
-            return handle_capture(args)
-        if args.command == "build":
-            return handle_build(args)
-        elif args.command == "tui":
-            return handle_tui(args)
-        elif args.command == "flash":
-            return handle_flash(args)
-        elif args.command == "check":
-            return handle_check(args)
-        elif args.command == "version":
-            return handle_version(args)
-        elif args.command == "donor-template":
-            return handle_donor_template(args)
-        else:
-            # No command specified, show help
-            parser.print_help()
-            return 1
+        result = handler(args)
+        return result
     except RequirementsError:
         return 1
+    finally:
+        if result and args.command in {"build", "capture", "flash", "check"}:
+            _failure_update_notice(cached_update)
+
+
+def _startup_update_notice(args) -> tuple[str, str] | None:
+    """Show a cached update notice and refresh the cache; never raises.
+
+    Returns the cached (latest, current) pair so a failed command can repeat
+    the notice. Nothing here waits on the network.
+    """
+    if args.command == "version":  # handle_version reports it itself
+        return None
+    try:
+        from pcileechfwgenerator.cli import version_checker
+
+        if version_checker.updates_suppressed(
+            skip=getattr(args, "skip_version_check", False)
+        ):
+            return None
+        cached_update = version_checker.get_cached_update()
+        if cached_update is not None and version_checker.stderr_is_tty():
+            version_checker.prompt_for_update(*cached_update)
+        if args.command != "tui":  # the TUI refreshes on mount
+            version_checker.refresh_in_background()
+        return cached_update
+    except Exception:  # noqa: BLE001 - an update notice must never break a run
+        return None
+
+
+def _failure_update_notice(cached_update: tuple[str, str] | None) -> None:
+    """After a failed command, say an upgrade may already fix it; never raises."""
+    if cached_update is None:
+        return
+    try:
+        from pcileechfwgenerator.cli import version_checker
+
+        version_checker.prompt_for_update(*cached_update, failed=True)
+    except Exception:  # noqa: BLE001 - must never mask the command's result
+        pass
 
 
 def handle_capture(args: argparse.Namespace) -> int:
@@ -1988,19 +2042,24 @@ def handle_tui(args):
         # Launch the TUI application
         log_info_safe(logger, "Launching interactive TUI", prefix="TUI")
         app = PCILeechTUI()
+        # TUI builds run the CLI in a child process and inherit these opt-outs.
+        overrides = {}
         if getattr(args, "no_report_errors", False):
-            # TUI builds run the CLI in a child process.
-            previous = os.environ.get("PCILEECH_TELEMETRY")
-            os.environ["PCILEECH_TELEMETRY"] = "0"
-            try:
-                app.run()
-            finally:
-                if previous is None:
-                    os.environ.pop("PCILEECH_TELEMETRY", None)
-                else:
-                    os.environ["PCILEECH_TELEMETRY"] = previous
-        else:
+            overrides["PCILEECH_TELEMETRY"] = "0"
+        if getattr(args, "skip_version_check", False):
+            from pcileechfwgenerator.cli.version_checker import DISABLE_UPDATE_CHECK_ENV
+
+            overrides[DISABLE_UPDATE_CHECK_ENV] = "1"
+        previous = {key: os.environ.get(key) for key in overrides}
+        os.environ.update(overrides)
+        try:
             app.run()
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
         return 0
 
     except RequirementsError:
@@ -2292,6 +2351,15 @@ def handle_version(args):
                 error=str(e),
             ),
         )
+
+    try:
+        from pcileechfwgenerator.cli import version_checker
+
+        version_checker.report_update_status(
+            skip=getattr(args, "skip_version_check", False)
+        )
+    except Exception:  # noqa: BLE001 - never fail the version command
+        pass
 
     return 0
 

@@ -1,410 +1,410 @@
 #!/usr/bin/env python3
-"""Version checker for PCILeech Firmware Generator.
-
-This module checks if the user is running the latest version and prompts
-them to update if a newer version is available.
-"""
+"""Report cached release information and refresh it off the CLI's main thread."""
 
 from __future__ import annotations
 
 import json
 import os
+import shlex
 import sys
+import tempfile
+import threading
 from datetime import datetime, timedelta
+from importlib import metadata
 from pathlib import Path
-from typing import Optional, Tuple
-from urllib.error import HTTPError
+from typing import TYPE_CHECKING
 from urllib.request import Request, urlopen
 
-try:
-    from ..__version__ import __url__, __version__
-    from ..log_config import get_logger
-    from ..string_utils import log_debug_safe, log_warning_safe, safe_format
-except ImportError:
-    # Fallback for direct execution
-    sys.path.insert(0, str(Path(__file__).parent.parent))
-    from pcileechfwgenerator.string_utils import (
-        log_debug_safe,
-        log_warning_safe,
-        safe_format,
-    )
+from ..__version__ import __version__
+from ..log_config import get_logger
+from ..string_utils import log_info_safe, log_warning_safe, safe_format
 
-    from __version__ import __url__, __version__
-    from log_config import get_logger
+if TYPE_CHECKING:
+    from packaging.version import Version
 
 logger = get_logger(__name__)
 
-# Cache file to avoid checking too frequently
-CACHE_FILE = Path.home() / ".cache" / "pcileechfwgenerator" / "version_check.json"
-CHECK_INTERVAL_DAYS = 1  # Check once per day
+PACKAGE_NAME = "pcileechfwgenerator"
+PYPI_API_URL = "https://pypi.org/pypi/pcileechfwgenerator/json"
 GITHUB_API_URL = (
     "https://api.github.com/repos/voltcyclone/PCILeechFWGenerator/releases/latest"
 )
-PYPI_API_URL = "https://pypi.org/pypi/pcileechfwgenerator/json"
-# Env var to control version source behaviour. Defaults to 'github'.
-# Allowed: 'github' (only GitHub), 'pypi' (only PyPI), 'auto' (try GitHub then PyPI).
+RELEASES_URL = "https://github.com/VoltCyclone/PCILeechFWGenerator/releases/latest"
 VERSION_SOURCE_ENV = "PCILEECH_VERSION_SOURCE"
-USE_CACHE_ENV = "PCILEECH_USE_CACHE"
+DISABLE_UPDATE_CHECK_ENV = "PCILEECH_DISABLE_UPDATE_CHECK"
+USER_AGENT = "pcileechfwgenerator-version-check/1"
+CHECK_INTERVAL = timedelta(hours=24)
+CONTAINER_MARKERS = (Path("/run/.containerenv"), Path("/.dockerenv"))
 
 
-def get_build_info() -> dict:
-    """Best-effort build metadata for the update prompt.
-
-    Build date and commit hash are no longer baked into the source tree
-    (the version itself is derived from git tags by setuptools-scm). We try
-    to compute them lazily from a git checkout and fall back to ``"unknown"``.
-    """
-    import subprocess
-    from datetime import datetime, timezone
-    from pathlib import Path
-
-    project_root = Path(__file__).resolve().parents[2]
-    if not (project_root / ".git").exists():
-        return {"build_date": "unknown", "commit_hash": "unknown"}
-
-    def _git(args: list) -> str:
-        try:
-            result = subprocess.run(
-                ["git"] + args,
-                cwd=project_root,
-                capture_output=True,
-                text=True,
-                timeout=2,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return ""
-        return result.stdout.strip() if result.returncode == 0 else ""
-
-    commit = _git(["rev-parse", "--short", "HEAD"]) or "unknown"
-    iso = _git(["log", "-1", "--format=%cI"])
-    if not iso:
-        iso = datetime.now(timezone.utc).isoformat()
-    return {"build_date": iso, "commit_hash": commit}
+def updates_suppressed(*, skip: bool = False) -> bool:
+    """Apply the shared CLI, environment, and container opt-outs."""
+    try:
+        return (
+            skip
+            or bool(os.environ.get(DISABLE_UPDATE_CHECK_ENV))
+            or os.environ.get("DO_NOT_TRACK") == "1"
+            or "CI" in os.environ
+            or any(marker.exists() for marker in CONTAINER_MARKERS)
+        )
+    except Exception:
+        return True
 
 
-def parse_version(version_str: str) -> Tuple[int, ...]:
-    """Parse version string into tuple of integers for comparison.
+def stderr_is_tty() -> bool:
+    """Return whether stderr is attached to a terminal."""
+    try:
+        return sys.stderr.isatty()
+    except Exception:
+        return False
 
-    Args:
-        version_str: Version string like "0.5.8" or "v0.5.8"
 
-    Returns:
-        Tuple of integers (major, minor, patch)
-    """
-    # Robust integer tuple parsing: strip whitespace, remove leading 'v',
-    # ignore build metadata and pre-release suffixes.
-    if not version_str or not isinstance(version_str, str):
-        return (0, 0, 0)
+def get_installed_version() -> str:
+    """Return the distribution version, falling back to source metadata."""
+    try:
+        return metadata.version(PACKAGE_NAME) or __version__
+    except Exception:
+        return __version__
 
-    s = version_str.strip()
-    if s.startswith("v") or s.startswith("V"):
-        s = s[1:]
 
-    # Drop build metadata (+...) and prerelease (-...) if present
-    for sep in ("+", "-"):
-        if sep in s:
-            s = s.split(sep, 1)[0]
+def _parse_version(version: str) -> Version | None:
+    try:
+        from packaging.version import Version
 
-    parts = s.split(".")
-    result: list[int] = []
-    for p in parts[:3]:
-        num = "".join(ch for ch in p if ch.isdigit())
-        if num:
-            try:
-                result.append(int(num))
-            except ValueError:
-                result.append(0)
-        else:
-            result.append(0)
+        return Version(version)
+    except Exception:
+        return None
 
-    # Pad to 3 parts
-    while len(result) < 3:
-        result.append(0)
 
-    return tuple(result)
+def parse_version(version_str: str) -> tuple[int, ...]:
+    """Return the first three release components for legacy callers."""
+    parsed = _parse_version(version_str)
+    release = parsed.release if parsed is not None else ()
+    return (release + (0, 0, 0))[:3]
 
 
 def is_newer_version(current: str, latest: str) -> bool:
-    """Check if latest version is newer than current version.
+    """Compare stable releases using PEP 440 and ignore same-base updates."""
+    local, remote = _parse_version(current), _parse_version(latest)
+    return (
+        local is not None
+        and remote is not None
+        and not remote.is_prerelease
+        and local < remote
+        and local.base_version != remote.base_version
+    )
 
-    Args:
-        current: Current version string
-        latest: Latest version string
 
-    Returns:
-        True if latest is newer than current
-    """
-    # Prefer packaging.version when available for robust SemVer-like comparisons
+def _stable_version(value: str) -> str | None:
+    parsed = _parse_version(value)
+    return str(parsed) if parsed is not None and not parsed.is_prerelease else None
+
+
+def _cache_path() -> Path:
+    cache_home = os.environ.get("XDG_CACHE_HOME")
+    cache_dir = Path(cache_home) if cache_home else Path.home() / ".cache"
+    return cache_dir / PACKAGE_NAME / "version_check.json"
+
+
+def _read_cache(path: Path) -> tuple[datetime, str | None] | None:
     try:
-        from packaging.version import InvalidVersion, Version
-
-        try:
-            return Version(latest) > Version(current)
-        except InvalidVersion:
-            # Fall through to tuple-based comparison
-            pass
+        data = json.loads(path.read_text(encoding="utf-8"))
+        checked_at = datetime.fromisoformat(data["last_check"])
+        latest = data["latest_version"]
+        if latest is None:
+            return checked_at, None
+        stable = _stable_version(latest)
+        return (checked_at, stable) if stable is not None else None
     except Exception:
-        # packaging not available - fall back
-        pass
-
-    current_tuple = parse_version(current)
-    latest_tuple = parse_version(latest)
-    return latest_tuple > current_tuple
-
-
-def get_cached_check() -> Optional[dict]:
-    """Get cached version check result if it's still fresh.
-
-    Returns:
-        Cached data dict or None if cache is stale/missing
-    """
-    if not CACHE_FILE.exists():
         return None
 
+
+def _cache_is_fresh(cached: tuple[datetime, str | None] | None) -> bool:
+    if cached is None:
+        return False
+    checked_at, _ = cached
+    return timedelta(0) <= datetime.now(checked_at.tzinfo) - checked_at < CHECK_INTERVAL
+
+
+def _write_cache(path: Path, latest: str | None) -> None:
+    from ..telemetry import _give_to_sudo_user
+
+    tmp_path = None
     try:
-        with open(CACHE_FILE, "r") as f:
-            data = json.load(f)
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, delete=False
+        ) as handle:
+            tmp_path = Path(handle.name)
+            _give_to_sudo_user([tmp_path])
+            json.dump(
+                {"last_check": datetime.now().isoformat(), "latest_version": latest},
+                handle,
+            )
+        tmp_path.replace(path)
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
-        # Check if cache is still fresh
-        last_check = datetime.fromisoformat(data["last_check"])
-        if datetime.now() - last_check < timedelta(days=CHECK_INTERVAL_DAYS):
-            return data
-    except (json.JSONDecodeError, KeyError, ValueError):
+
+def _release_json(url: str) -> dict:
+    request = Request(url, headers={"User-Agent": USER_AGENT})
+    with urlopen(request, timeout=3) as response:
+        return json.load(response)
+
+
+def fetch_latest_version_pypi() -> str | None:
+    """Read the current stable release from the PyPI project metadata."""
+    try:
+        return _stable_version(_release_json(PYPI_API_URL)["info"]["version"])
+    except Exception:
+        return None
+
+
+def fetch_latest_version_github() -> str | None:
+    """Read the current stable release from the GitHub releases API."""
+    try:
+        data = _release_json(GITHUB_API_URL)
+        if not data.get("prerelease"):
+            return _stable_version(data["tag_name"])
+    except Exception:
         pass
-
     return None
 
 
-def save_cache(latest_version: str, update_available: bool):
-    """Save version check result to cache.
-
-    Args:
-        latest_version: The latest version found
-        update_available: Whether an update is available
-    """
+def fetch_latest_version() -> str | None:
+    """Try PyPI then GitHub, unless a specific source was selected."""
     try:
-        CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-
-        data = {
-            "last_check": datetime.now().isoformat(),
-            "latest_version": latest_version,
-            "current_version": __version__,
-            "update_available": update_available,
-        }
-
-        with open(CACHE_FILE, "w") as f:
-            json.dump(data, f)
-    except Exception as e:
-        # Silently fail if we can't write cache
-        log_debug_safe(
-            logger,
-            safe_format("Failed to save cache: {err}", err=str(e)),
-            prefix="VERSION",
-        )
-
-
-def fetch_latest_version_github() -> Optional[str]:
-    """Fetch latest version from GitHub releases API.
-
-    Returns:
-        Latest version string or None if fetch fails
-    """
-    try:
-        # Use a User-Agent and optional token to reduce rate-limit issues
-        headers = {
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "pcileechfwgenerator-version-check/1",
-        }
-
-        token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-        if token:
-            headers["Authorization"] = f"token {token}"
-
-        req = Request(GITHUB_API_URL, headers=headers)
-        with urlopen(req, timeout=5) as response:
-            # If rate limited, GitHub returns 403 and includes rate limit headers
-            data = json.loads(response.read().decode())
-            tag = data.get("tag_name", "")
-            if tag:
-                return tag.lstrip("v")
-    except Exception as e:
-        # Distinguish HTTP errors for better debug logging
-        if isinstance(e, HTTPError):
-            try:
-                reason = e.read().decode()
-            except Exception:
-                reason = str(e)
-            log_debug_safe(
-                logger,
-                safe_format(
-                    "GitHub API HTTPError: {code} {reason}",
-                    code=e.code,
-                    reason=reason,
-                ),
-                prefix="VERSION",
-            )
-        else:
-            log_debug_safe(
-                logger,
-                safe_format("Failed to fetch from GitHub: {err}", err=str(e)),
-                prefix="VERSION",
-            )
-        return None
-
-
-def fetch_latest_version_pypi() -> Optional[str]:
-    """Fetch latest version from PyPI API.
-
-    Returns:
-        Latest version string or None if fetch fails
-    """
-    try:
-        with urlopen(PYPI_API_URL, timeout=5) as response:
-            data = json.loads(response.read().decode())
-            return data.get("info", {}).get("version")
-    except Exception as e:
-        log_debug_safe(
-            logger,
-            safe_format("Failed to fetch from PyPI: {err}", err=str(e)),
-            prefix="VERSION",
-        )
-        return None
-
-
-def fetch_latest_version() -> Optional[str]:
-    """Fetch latest version from GitHub or PyPI.
-
-    Returns:
-        Latest version string or None if all fetches fail
-    """
-    try:
-        source = os.environ.get(VERSION_SOURCE_ENV, "github").lower()
-
+        source = os.environ.get(VERSION_SOURCE_ENV, "auto").strip().lower()
         if source == "github":
             return fetch_latest_version_github()
-
-        if source == "pypi":
-            return fetch_latest_version_pypi()
-
-        # auto: try GitHub first, then PyPI
-        if source == "auto":
-            latest = fetch_latest_version_github()
-            if latest:
-                return latest
-            return fetch_latest_version_pypi()
-
-        # Unknown value: default to GitHub
+        latest = fetch_latest_version_pypi()
+        if latest is not None or source == "pypi":
+            return latest
         return fetch_latest_version_github()
-    except Exception as e:
-        log_debug_safe(
-            logger,
-            safe_format("Failed to fetch latest version: {err}", err=str(e)),
-            prefix="VERSION",
-        )
+    except Exception:
         return None
 
 
-def check_for_updates(force: bool = False) -> Optional[Tuple[str, bool]]:
-    """Check if a newer version is available.
-
-    Args:
-        force: Force check even if cache is fresh
-
-    Returns:
-        Tuple of (latest_version, update_available) or None if check fails
-    """
+def _refresh_cache(path: Path) -> None:
     try:
-        # Skip check if running in CI/CD or if explicitly disabled
-        if os.environ.get("CI") or os.environ.get("PCILEECH_DISABLE_UPDATE_CHECK"):
+        import fcntl
+
+        from ..telemetry import _give_to_sudo_user, _make_private_dirs
+
+        _give_to_sudo_user(_make_private_dirs(path.parent))
+        # Lock the directory so concurrent CLI processes share one refresh.
+        fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            cached = _read_cache(path)
+            if not _cache_is_fresh(cached):
+                latest = fetch_latest_version()
+                # Throttle failed attempts too, retaining any known release.
+                _write_cache(path, latest or (cached[1] if cached else None))
+        finally:
+            os.close(fd)
+    except Exception:
+        pass
+
+
+def refresh_in_background(*, skip: bool = False) -> threading.Thread | None:
+    """Start a daemon refresh if the daily cache is missing or stale."""
+    try:
+        if updates_suppressed(skip=skip):
             return None
-
-        # By default, perform a live network check every run.
-        # To retain previous cache-first behavior set PCILEECH_USE_CACHE=1 in environment.
-        use_cache = os.environ.get(USE_CACHE_ENV, "0") == "1"
-        if use_cache and not force:
-            cached = get_cached_check()
-            if cached:
-                return cached["latest_version"], cached["update_available"]
-
-        # Fetch latest version
-        latest_version = fetch_latest_version()
-        if not latest_version:
+        path = _cache_path()
+        if _cache_is_fresh(_read_cache(path)):
             return None
-
-        # Compare versions
-        update_available = is_newer_version(__version__, latest_version)
-
-        # Save to cache
-        save_cache(latest_version, update_available)
-
-        return latest_version, update_available
-    except Exception as e:
-        log_debug_safe(
-            logger,
-            safe_format("Error checking for updates: {err}", err=str(e)),
-            prefix="VERSION",
+        thread = threading.Thread(
+            target=_refresh_cache,
+            args=(path,),
+            name="pcileech-version-check",
+            daemon=True,
         )
+        thread.start()
+        return thread
+    except Exception:
         return None
 
 
-def prompt_for_update(latest_version: str):
-    """Display update prompt to user.
+def _cached_versions() -> tuple[str, str] | None:
+    cached = _read_cache(_cache_path())
+    if cached is not None and cached[1] is not None:
+        return cached[1], get_installed_version()
+    return None
 
-    Args:
-        latest_version: The latest available version
-    """
-    build_info = get_build_info()
 
-    log_warning_safe(
-        logger,
-        "\n" + "=" * 60 + "\n"
-        "📦 A new version of PCILeech Firmware Generator is available!\n"
-        f"   Current version: {__version__}\n"
-        f"   Latest version:  {latest_version}\n"
-        f"   Build date:      {build_info['build_date']}\n"
-        f"   Commit hash:     {build_info['commit_hash']}\n"
-        "\n"
-        "   Update with one of these commands:\n"
-        "   • pip install --upgrade pcileechfwgenerator\n"
-        "   • git pull (if installed from source)\n"
-        "\n"
-        f"   Release notes: {__url__}/releases\n" + "=" * 60 + "\n",
+def get_cached_update(*, skip: bool = False) -> tuple[str, str] | None:
+    """Return (latest, current) for a known update without a network request."""
+    try:
+        if not updates_suppressed(skip=skip):
+            versions = _cached_versions()
+            if versions is not None and is_newer_version(versions[1], versions[0]):
+                return versions
+    except Exception:
+        pass
+    return None
+
+
+def upgrade_command(
+    *,
+    source_checkout: bool,
+    prefix: str,
+    installer: str | None,
+    executable: str,
+    under_sudo: bool = False,
+) -> str:
+    """Choose the upgrade command using the install details supplied."""
+    try:
+        if source_checkout:
+            return "git pull --recurse-submodules"
+        if "/pipx/venvs/" in prefix:
+            return "pipx upgrade pcileechfwgenerator"
+        python = shlex.quote(executable)
+        if installer == "uv":
+            return f"uv pip install --upgrade --python {python} pcileechfwgenerator"
+        if installer == "pip":
+            sudo = "sudo -E " if under_sudo else ""
+            return f"{sudo}{python} -m pip install --upgrade pcileechfwgenerator"
+    except Exception:
+        pass
+    return RELEASES_URL
+
+
+def _get_upgrade_command() -> str:
+    from ..file_management.repo_manager import _is_source_checkout
+
+    try:
+        installer = metadata.distribution(PACKAGE_NAME).read_text("INSTALLER")
+    except Exception:
+        installer = None
+    return upgrade_command(
+        source_checkout=_is_source_checkout(),
+        prefix=sys.prefix,
+        installer=installer.strip().lower() if installer else None,
+        executable=sys.executable,
+        under_sudo=os.geteuid() == 0 and bool(os.environ.get("SUDO_USER")),
     )
 
 
-def check_and_notify():
-    """Check for updates and notify user if available.
+def format_update_notice(latest: str, current: str, *, failed: bool = False) -> str:
+    """Build a short notice for CLI logs or the TUI."""
+    try:
+        command = _get_upgrade_command()
+    except Exception:
+        command = RELEASES_URL
+    if failed:
+        intro = "You are on {current} and {latest} is available."
+        if command == RELEASES_URL:
+            action = (
+                "This error may already be fixed. See {command} and try the newer "
+                "release before reporting it."
+            )
+        else:
+            action = (
+                "This error may already be fixed. Upgrade with {command} and try "
+                "again before reporting it."
+            )
+    else:
+        intro = "PCILeechFWGenerator {latest} is available (you have {current})."
+        action = (
+            "See {command}." if command == RELEASES_URL else "Upgrade with {command}."
+        )
+    return safe_format(
+        intro + " " + action, latest=latest, current=current, command=command
+    )
 
-    This is the main entry point for version checking.
+
+def prompt_for_update(
+    latest_version: str, current_version: str | None = None, *, failed: bool = False
+) -> None:
+    """Log a cached version notice without affecting the caller."""
+    try:
+        notice = format_update_notice(
+            latest_version, current_version or get_installed_version(), failed=failed
+        )
+        log_notice = log_warning_safe if failed else log_info_safe
+        log_notice(logger, "{notice}", prefix="VERSION", notice=notice)
+    except Exception:
+        pass
+
+
+def report_update_status(*, skip: bool = False, wait: float = 4.0) -> None:
+    """Report whether a newer release exists, for the ``version`` command.
+
+    The user asked, so wait briefly for a stale cache to refresh; the daemon
+    thread would otherwise die when this short command exits.
     """
     try:
-        result = check_for_updates()
-        if result:
-            latest_version, update_available = result
-            if update_available:
-                prompt_for_update(latest_version)
-    except Exception as e:
-        # Never let version checking break the main program
-        log_debug_safe(
-            logger,
-            safe_format("Version check failed: {err}", err=str(e)),
-            prefix="VERSION",
-        )
+        if updates_suppressed(skip=skip):
+            return
+        thread = refresh_in_background(skip=skip)
+        if thread is not None:
+            thread.join(timeout=wait)
+        versions = _cached_versions()
+        if versions is None:
+            log_info_safe(
+                logger, "Could not check for a newer release.", prefix="VERSION"
+            )
+        elif is_newer_version(versions[1], versions[0]):
+            prompt_for_update(*versions)
+        else:
+            log_info_safe(
+                logger,
+                "Up to date: the latest release is {latest} (you have {current}).",
+                prefix="VERSION",
+                latest=versions[0],
+                current=versions[1],
+            )
+    except Exception:
+        pass
 
 
-# Add command line argument support
-def add_version_args(parser):
-    """Add version-related arguments to argument parser.
+def check_for_updates(force: bool = False) -> tuple[str, bool] | None:
+    """Return the legacy (latest, outdated) result and request a daily refresh.
 
-    Args:
-        parser: ArgumentParser instance
+    The legacy force argument is accepted without bypassing the daily interval
+    or waiting for the network.
     """
-    parser.add_argument(
-        "--skip-version-check",
-        action="store_true",
-        help="Skip checking for newer versions",
-    )
-    parser.add_argument(
-        "--check-version", action="store_true", help="Check for newer versions and exit"
-    )
+    try:
+        if updates_suppressed():
+            return None
+        versions = _cached_versions()
+        refresh_in_background()
+        if versions is not None:
+            latest, current = versions
+            return latest, is_newer_version(current, latest)
+    except Exception:
+        pass
+    return None
+
+
+def check_and_notify() -> None:
+    """Show the cached notice on a terminal and schedule a daily refresh."""
+    try:
+        if stderr_is_tty():
+            update = get_cached_update()
+            if update is not None:
+                prompt_for_update(*update)
+        refresh_in_background()
+    except Exception:
+        pass
+
+
+def add_version_args(parser, *, default=False, legacy=True) -> None:
+    """Register the opt-out and, for the legacy CLI, an explicit check."""
+    try:
+        parser.add_argument(
+            "--skip-version-check",
+            action="store_true",
+            default=default,
+            help="Skip checking for newer versions",
+        )
+        if legacy:
+            parser.add_argument(
+                "--check-version",
+                action="store_true",
+                help="Show the cached update status and request a background check",
+            )
+    except Exception:
+        pass

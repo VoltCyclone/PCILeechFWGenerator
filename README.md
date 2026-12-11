@@ -101,6 +101,11 @@ sudo modprobe vfio vfio-pci
 > [!TIP]
 > `sudo -E` keeps your environment, so settings such as `PCILEECH_TELEMETRY` still apply. A plain `sudo pcileech` runs the wrong Python.
 
+**Update notices.** The CLI and TUI can show a cached newer release and how to upgrade.
+The cache refreshes in the background at most daily, and failed commands can show a notice in piped logs.
+Use `--skip-version-check`, set `PCILEECH_DISABLE_UPDATE_CHECK` to any nonempty value, or set `DO_NOT_TRACK=1` to opt out.
+Update checks are also disabled when `CI` is set or the command runs in a container.
+
 IOMMU setup and per-distro notes are in the [Installation Guide](https://pcileechfwgenerator.voltcyclone.info/installation).
 
 ## Build your first firmware
