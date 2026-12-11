@@ -185,11 +185,7 @@ def test_installed_package_with_partial_boards_says_reinstall(
 def test_source_checkout_without_submodule_says_git(
     tmp_path: Path, monkeypatch
 ) -> None:
-    repo = tmp_path / "repo"
-    (repo / "src").mkdir(parents=True)
-    (repo / "pyproject.toml").write_text("")
-    monkeypatch.setattr(repo_manager, "_PACKAGE_ROOT", repo / "src")
-    monkeypatch.setattr(repo_manager, "_is_container_env", lambda: False)
+    repo = _source_tree(tmp_path, monkeypatch, git=True)
     monkeypatch.setattr(
         repo_manager, "SUBMODULE_PATH", repo / "lib" / "voltcyclone-fpga"
     )
@@ -199,6 +195,34 @@ def test_source_checkout_without_submodule_says_git(
     assert "Missing voltcyclone-fpga submodule" in message
     assert "git submodule update --init --recursive" in message
     assert "force-reinstall" not in message
+
+
+def _source_tree(tmp_path: Path, monkeypatch, *, git: bool) -> Path:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "pyproject.toml").write_text("")
+    if git:
+        (repo / ".git").mkdir()
+    monkeypatch.setattr(repo_manager, "_PACKAGE_ROOT", repo / "src")
+    monkeypatch.setattr(repo_manager, "_is_container_env", lambda: False)
+    return repo
+
+
+def test_source_tree_without_git_says_clone_or_pip(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A downloaded archive leaves an empty board directory and no .git."""
+    repo = _source_tree(tmp_path, monkeypatch, git=False)
+    board_dir = repo / "lib" / "voltcyclone-fpga"
+    board_dir.mkdir(parents=True)
+    monkeypatch.setattr(repo_manager, "SUBMODULE_PATH", board_dir)
+    with pytest.raises(RuntimeError) as exc:
+        repo_manager.RepoManager.ensure_repo()
+    message = str(exc.value)
+    assert "not a git clone" in message
+    assert "git clone --recurse-submodules" in message
+    assert "pip install pcileechfwgenerator" in message
+    assert "git submodule update" not in message
 
 
 def test_running_tests_from_source_checkout() -> None:

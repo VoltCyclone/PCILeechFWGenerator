@@ -40,6 +40,15 @@ _REQUIRED_BOARD_DIRS = ("CaptainDMA", "EnigmaX1", "PCIeSquirrel")
 
 _SUBMODULE_FIX = "Remediation: git submodule update --init --recursive"
 
+# A source tree without .git (a downloaded archive) has no submodule to update.
+_NO_GIT_FIX = (
+    "Remediation: this source tree is not a git clone, so git can't fetch the "
+    "board files. Clone it with:\n"
+    "  git clone --recurse-submodules "
+    "https://github.com/VoltCyclone/PCILeechFWGenerator.git\n"
+    "or install the released package: pip install pcileechfwgenerator"
+)
+
 # An installed package can't fix its board files with git: it has no checkout.
 _REINSTALL_FIX = (
     "Remediation: reinstall the package in the same environment:\n"
@@ -55,6 +64,12 @@ def _is_source_checkout() -> bool:
         _PACKAGE_ROOT.name == "src"
         and (_PACKAGE_ROOT.parent / "pyproject.toml").is_file()
     )
+
+
+def _checkout_fix() -> str:
+    """The fix for a source tree's missing board files: git, if it has git."""
+    # .git is a file in worktrees and submodule checkouts, so test exists().
+    return _SUBMODULE_FIX if (_PACKAGE_ROOT.parent / ".git").exists() else _NO_GIT_FIX
 
 
 def _resolve_repo_root() -> Path:
@@ -227,7 +242,7 @@ class RepoManager:
                 safe_format(
                     "Missing voltcyclone-fpga submodule at {path}.\n{fix}",
                     path=SUBMODULE_PATH,
-                    fix=_SUBMODULE_FIX,
+                    fix=_checkout_fix(),
                 )
             )
 
@@ -259,7 +274,7 @@ class RepoManager:
                     "voltcyclone-fpga at {path} is not a valid git repository.\n"
                     "{fix}",
                     path=SUBMODULE_PATH,
-                    fix=_SUBMODULE_FIX,
+                    fix=_checkout_fix(),
                 )
             )
 
@@ -276,7 +291,7 @@ class RepoManager:
                     fix=(
                         _REINSTALL_FIX
                         if _is_bundled(SUBMODULE_PATH)
-                        else _SUBMODULE_FIX
+                        else _checkout_fix()
                     ),
                 )
             )
