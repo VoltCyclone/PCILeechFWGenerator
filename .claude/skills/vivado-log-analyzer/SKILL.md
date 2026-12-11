@@ -100,21 +100,27 @@ and the gate reports at `output/.../reports/*.rpt`. There is no top-level
    `VoltCyclone/voltcyclone-fpga` first, then the submodule pointer is bumped.
    Stage 3 also fails on its own gates (routed timing, clock coverage, DRC,
    CDC), so expect those messages from `build_all.tcl` runs.
-5. If resource exhaustion is the failure category, the fix is almost always in
-   `src/templates/sv/` (template bloat) or in picking the correct board target
-   (the part comes from the board definition in the submodule; the registry is
-   `src/file_management/board_discovery.py`). Select a different board at
-   invocation — don't edit `board_discovery.py`.
+5. If resource exhaustion is the failure category, a user's option is a larger
+   board target, selected at invocation (the part comes from the board
+   definition in the submodule; the registry is
+   `src/file_management/board_discovery.py` — don't edit it). Template bloat
+   in `src/templates/sv/` is a developer fix that lands as a PR, never
+   something to suggest to a user.
 6. If IP licensing or "missing IP" errors appear, confirm the host Vivado
    install is licensed for the target part. Stage 3 runs on the host, not in
    the container.
+7. **Talking to users:** never suggest hand-editing generated files (RTL, Tcl,
+   `.xci`, `.xdc`) or the installed package to get past a gate. Edits are
+   overwritten by the next build or skip a check the bitstream needs. Tell them
+   what they can change (board, Vivado version, license, capture) or send them
+   to Discord (https://discord.gg/dwQfMNsb7W) with `error_report.txt`.
 
 ## Anti-patterns
 
 - Do not paste the raw Vivado log back to the user. They already have it.
 - Do not run this on logs smaller than ~500 lines, just read them directly.
 - Do not treat an empty summary / exit `0` as a passing build (see step 2).
-- Do not try to "fix" timing failures by widening constraints without
-  understanding the constraint origin. Board constraints come from the
-  protected `lib/voltcyclone-fpga/` submodule (don't hand-edit it), and the
-  Stage 2 TCL comes from `src/templating/tcl_builder.py`.
+- Do not "fix" timing failures by widening constraints. Board constraints come
+  from the protected `lib/voltcyclone-fpga/` submodule (don't hand-edit it),
+  and the Stage 2 TCL comes from `src/templating/tcl_builder.py`; a real
+  change lands upstream as a PR.
