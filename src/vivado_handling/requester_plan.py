@@ -6,11 +6,16 @@ Only a source-bound qualified startup policy can distinguish initial Disable
 Supported=false from its donor final target. Other readbacks remain strict.
 """
 
+import json
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, cast
 
 from ..device_clone.requester_tracking import RequesterTrackingPolicy
-from .pcie_ip_donor_override import cpl_timeout_range_enum
+from .pcie_ip_donor_override import (
+    CplTimeoutRangeUnrepresentableError,
+    cpl_timeout_range_enum,
+    cpl_timeout_ranges_from_enum,
+)
 from .requester_qualification import (
     qualify_staged_startup,
     startup_qualification_guard_tcl,
@@ -191,9 +196,21 @@ def requester_policy_from_result(
             "Supported bit (pcie_extended_tag_supported); the capture did not "
             "provide it"
         )
+    ranges = donor.get("cpl_timeout_ranges")
+    if isinstance(ranges, str):
+        try:
+            cpl_timeout_range_enum(ranges)
+        except CplTimeoutRangeUnrepresentableError:
+            # 0000b ("none") or a reserved encoding: the IP override leaves the
+            # IP at its default range and records a fidelity gap
+            # (cpl_timeout_fidelity_gaps), so the requester follows the range
+            # the IP really advertises. The Vivado readback still checks it.
+            ranges = _staged_ip_cpl_timeout_ranges(staging_dir)
+        except ValueError:
+            pass  # A malformed token: Pydantic rejects it below.
     policy = RequesterTrackingPolicy(
         # Pydantic validates these; a missing donor value is rejected there.
-        cpl_timeout_ranges=cast(Any, donor.get("cpl_timeout_ranges")),
+        cpl_timeout_ranges=cast(Any, ranges),
         cpl_timeout_disable_supported=cast(Any, donor.get("cpl_timeout_disable_sup")),
         extended_tag_supported=cast(Any, context.get("pcie_extended_tag_supported")),
         drp_ready_timeout_cycles=DRP_WATCHDOG_CYCLES,
@@ -207,11 +224,35 @@ def requester_policy_from_result(
             staging_dir, sources=sources, board=board
         )
         if qualification is not None:
-            policy = RequesterTrackingPolicy.model_validate(
+            return RequesterTrackingPolicy.model_validate(
                 policy.model_dump()
                 | {"startup_qualification": qualification.model_dump()}
             )
+    if policy.cpl_timeout_disable_supported:
+        # Only the qualified DRP startup path can make the IP advertise
+        # Disable Supported. Without it the IP override records a fidelity gap
+        # and the IP keeps false, so the requester must expect false too;
+        # expecting the donor's true fails the Vivado readback on every build.
+        policy = RequesterTrackingPolicy.model_validate(
+            policy.model_dump() | {"cpl_timeout_disable_supported": False}
+        )
     return policy
+
+
+def _staged_ip_cpl_timeout_ranges(staging_dir: Path) -> str:
+    """Return the completion-timeout range token the staged PCIe IP sets."""
+    xci = Path(staging_dir) / "ip" / "pcie_7x_0.xci"
+    try:
+        params = json.loads(xci.read_text(encoding="utf-8"))["ip_inst"][
+            "parameters"
+        ]["component_parameters"]
+        enum = params["Cpl_Timeout_Range"][0]["value"]
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+        raise ValueError(
+            "Requester tracking needs the staged PCIe IP's Cpl_Timeout_Range "
+            "for a donor whose completion-timeout ranges the IP can't represent"
+        ) from exc
+    return cpl_timeout_ranges_from_enum(str(enum))
 
 
 def stage_requester_plan(

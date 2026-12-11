@@ -111,7 +111,13 @@ def startup_qualification_for(board: str) -> RequesterStartupQualification:
 
 
 class RequesterTrackingPolicy(BaseModel):
-    """Donor inputs plus explicit build policies; no inferred donor values."""
+    """Donor inputs plus explicit build policies; no inferred donor values.
+
+    Where the 7-series IP can't represent a donor completion-timeout
+    capability (ranges 0000b or reserved; Disable Supported without the
+    qualified startup path), the field holds what the IP advertises instead,
+    matching the fidelity gap the IP override records. Vivado reads it back.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
