@@ -300,6 +300,7 @@ class PCILeechTUI(App):
                         version_checker.format_update_notice(*update),
                         severity="warning",
                         timeout=10,
+                        markup=False,  # paths may contain [brackets]
                     )
                 version_checker.refresh_in_background()
         except Exception:

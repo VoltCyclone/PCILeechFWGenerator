@@ -1147,7 +1147,7 @@ def _startup_update_notice(args) -> tuple[str, str] | None:
         ):
             return None
         cached_update = version_checker.get_cached_update()
-        if cached_update is not None and version_checker.stderr_is_tty():
+        if cached_update is not None and version_checker.interactive_output():
             version_checker.prompt_for_update(*cached_update)
         if args.command != "tui":  # the TUI refreshes on mount
             version_checker.refresh_in_background()

@@ -20,6 +20,7 @@ def isolate_version_check(tmp_path, monkeypatch):
     monkeypatch.setattr(checker, "refresh_in_background", Mock())
     monkeypatch.setattr(checker, "urlopen", Mock(side_effect=AssertionError))
     monkeypatch.setattr(checker.metadata, "version", lambda name: "0.5.8")
+    monkeypatch.setattr(checker, "_git_checkout_root", lambda: None)
 
 
 def test_add_version_args():
@@ -51,7 +52,7 @@ def test_parse_version(version, expected):
     ("latest", "expected"), [("0.5.8", ("0.5.8", False)), ("v0.6.0", ("0.6.0", True))]
 )
 def test_check_for_updates_reads_cache(tmp_path, latest, expected):
-    """Return cached comparison data and request a nonblocking refresh."""
+    """Return cached comparison data and request a refresh."""
     path = tmp_path / checker.PACKAGE_NAME / "version_check.json"
     path.parent.mkdir()
     path.write_text(
@@ -75,6 +76,6 @@ def test_check_for_updates_no_cache():
 
 def test_check_and_notify_handles_errors(monkeypatch):
     """Never propagate an error from the legacy startup check."""
-    monkeypatch.setattr(checker, "stderr_is_tty", lambda: True)
+    monkeypatch.setattr(checker, "interactive_output", lambda: True)
     monkeypatch.setattr(checker, "get_cached_update", Mock(side_effect=OSError))
     assert checker.check_and_notify() is None

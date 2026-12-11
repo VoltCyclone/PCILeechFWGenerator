@@ -37,10 +37,13 @@ def test_missing_version_metadata(monkeypatch):
     assert checker.get_installed_version() == "1.2.3.dev4"
 
 
-def test_network_error():
+def test_network_error(monkeypatch):
     """Treat unavailable release services as a missing result."""
     assert checker.fetch_latest_version() is None
-    assert checker.urlopen.call_count == 2
+    assert checker.urlopen.call_count == 1  # PyPI only by default
+    monkeypatch.setenv(checker.VERSION_SOURCE_ENV, "auto")
+    assert checker.fetch_latest_version() is None
+    assert checker.urlopen.call_count == 3
 
 
 @pytest.mark.parametrize(
