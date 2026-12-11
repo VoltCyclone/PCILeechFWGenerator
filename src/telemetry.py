@@ -297,6 +297,9 @@ _options: dict[str, Any] = {
 # Datastore location, used only to classify it at report time. Never sent.
 _datastore: Optional[Path] = None
 _cli_opt_out = False
+# The donor's requester capability bits for this build, once Stage 3 starts.
+_requester: Optional[dict[str, Any]] = None
+_CPL_TIMEOUT_RANGES = {"A", "B", "AB", "BC", "ABC", "BCD", "ABCD"}
 
 
 def configure(
@@ -347,6 +350,40 @@ def set_board(board: Optional[str]) -> None:
 def set_mode(mode: str) -> None:
     """Record whether Stage 2 runs locally, in a container, or on the host."""
     _context["mode"] = mode if mode in MODES else "unknown"
+
+
+def _requester_summary(policy: Any) -> Optional[dict[str, Any]]:
+    """Keep the capability bits the requester gates check, nothing else."""
+    if not isinstance(policy, dict):
+        return None
+    ranges = policy.get("cpl_timeout_ranges")
+    disable = policy.get("cpl_timeout_disable_supported")
+    tags = policy.get("extended_tag_supported")
+    if (
+        ranges not in _CPL_TIMEOUT_RANGES
+        or type(disable) is not bool
+        or type(tags) is not bool
+    ):
+        return None
+    return {
+        "cpl_timeout_ranges": ranges,
+        "cpl_timeout_disable_supported": disable,
+        "extended_tag_supported": tags,
+        "startup_qualified": policy.get("startup_qualification") is not None,
+    }
+
+
+def record_requester_policy(path: Path) -> None:
+    """Read the staged requester policy so a requester gate failure shows why.
+
+    Stage 2 may have run in a container, so read what it staged rather than
+    trusting this process saw it. A build without the requester RTL stages no
+    policy, and reports then carry no requester object.
+    """
+    global _requester
+    _requester = _probe(
+        lambda: _requester_summary(json.loads(Path(path).read_text("utf-8")))
+    )
 
 
 def _env_setting() -> str:
@@ -1053,7 +1090,10 @@ def _vivado_cdc(value: Any) -> dict[str, Any] | None:
 def _report_context() -> dict[str, Any]:
     os_id, os_version = _os_release()
     arch = platform.machine()
+    # Optional: added in 0.24.8, and the Worker accepts reports without it.
+    requester = {"requester": dict(_requester)} if _requester else {}
     return {
+        **requester,
         "schema": SCHEMA_VERSION,
         "install_id": _install_id(),
         "version": _version(),

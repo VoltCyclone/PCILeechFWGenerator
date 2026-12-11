@@ -100,9 +100,14 @@ def render_requester_plan_tcl(
         }
     }
 """
-        + f"    if {{{disable_check} || $tags != $expected_tags}} {{\n"
+        # Name the field and both values (0/1 only), so a failure report says
+        # which capability disagreed.
+        + f"    if {{{disable_check}}} {{\n"
         + r"""
-        error "Requester capability readback disagrees with donor"
+        error "Requester capability readback disagrees with donor: Completion Timeout Disable Supported is $disable in the IP, $expected_disable in the donor"
+    }
+    if {$tags != $expected_tags} {
+        error "Requester capability readback disagrees with donor: Extended Tag Field is $tags in the IP, $expected_tags in the donor"
     }
     if {$check} {error "Requester RX does not support receive ECRC checking"}
     set fs [get_filesets sources_1]

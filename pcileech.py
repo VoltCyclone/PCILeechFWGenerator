@@ -1917,6 +1917,12 @@ def run_host_vivado(args):
             prefix="VIVADO",
         )
         return 1
+    try:
+        from pcileechfwgenerator import telemetry
+
+        telemetry.record_requester_policy(output_dir / "requester_policy.json")
+    except Exception:  # noqa: BLE001 - reporting must never break a command
+        pass
 
     vivado_path = getattr(args, "vivado_path", None)
     if not vivado_path:

@@ -79,6 +79,7 @@ def clean_state(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(telemetry, "_options", dict(telemetry._options))
     monkeypatch.setattr(telemetry, "_datastore", None)
+    monkeypatch.setattr(telemetry, "_requester", None)
 
     def no_network(*_a, **_k):
         raise AssertionError("network call not expected")
@@ -1081,3 +1082,53 @@ def test_vivado_report_omits_empty_clock_slack(clocks):
         {"wns_ns": 0.3, "tns_ns": 0.0, "failing_endpoints": 0, "clocks": clocks}
     )
     assert "clocks" not in timing
+
+
+def _write_policy(tmp_path: Path, **changes) -> Path:
+    policy = {
+        "cpl_timeout_ranges": "ABCD",
+        "cpl_timeout_disable_supported": True,
+        "extended_tag_supported": False,
+        "drp_ready_timeout_cycles": 64,
+        "startup_qualification": None,
+    } | changes
+    path = tmp_path / "requester_policy.json"
+    path.write_text(json.dumps(policy))
+    return path
+
+
+@pytest.mark.parametrize("qualification", [None, {"board": "pcileech_75t484_x1"}])
+def test_report_carries_requester_capability_bits(
+    tmp_path, monkeypatch, qualification
+):
+    monkeypatch.setattr(telemetry, "_requester", None)
+    telemetry.record_requester_policy(
+        _write_policy(tmp_path, startup_qualification=qualification)
+    )
+    report = telemetry.build_report(RuntimeError("boom"))
+    assert report["requester"] == {
+        "cpl_timeout_ranges": "ABCD",
+        "cpl_timeout_disable_supported": True,
+        "extended_tag_supported": False,
+        "startup_qualified": qualification is not None,
+    }
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"cpl_timeout_ranges": "0x1f"},
+        {"cpl_timeout_disable_supported": "true"},
+        {"extended_tag_supported": 1},
+    ],
+)
+def test_report_drops_malformed_requester_policy(tmp_path, monkeypatch, changes):
+    monkeypatch.setattr(telemetry, "_requester", None)
+    telemetry.record_requester_policy(_write_policy(tmp_path, **changes))
+    assert "requester" not in telemetry.build_report(RuntimeError("boom"))
+
+
+def test_report_omits_requester_without_a_staged_policy(tmp_path, monkeypatch):
+    monkeypatch.setattr(telemetry, "_requester", {"stale": True})
+    telemetry.record_requester_policy(tmp_path / "requester_policy.json")
+    assert "requester" not in telemetry.build_report(RuntimeError("boom"))

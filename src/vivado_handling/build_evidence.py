@@ -109,7 +109,10 @@ if any(item["path"] == "requester_policy.json" for item in records):
     if initial != target and not (
             initial is False and target is True
             and qualification is not None):
-        raise SystemExit("Unqualified requester capability state transition")
+        raise SystemExit(
+            "Unqualified requester capability state transition: Completion "
+            f"Timeout Disable Supported went {int(initial)} -> {int(target)}, "
+            f"startup qualification {'present' if qualification else 'absent'}")
     record["requester"] = {
         "plan": resolved,
         "resolved_sha256": hashlib.sha256(resolved_file.read_bytes()).hexdigest(),
