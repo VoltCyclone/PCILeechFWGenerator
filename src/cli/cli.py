@@ -366,27 +366,28 @@ def main(argv: Optional[List[str]] = None):
 
     # Handle version check arguments
     if hasattr(args, "check_version") and args.check_version:
-        from .version_checker import check_for_updates, prompt_for_update
+        from .version_checker import (
+            check_for_updates,
+            prompt_for_update,
+            updates_suppressed,
+        )
 
+        if updates_suppressed(skip=getattr(args, "skip_version_check", False)):
+            sys.exit(0)
         result = check_for_updates(force=True)
         if result:
             latest_version, update_available = result
             if update_available:
                 prompt_for_update(latest_version)
             else:
-                from ..__version__ import __version__
-
                 log_info_safe(
                     logger,
-                    safe_format(
-                        "✓ You are running the latest version ({current_version})",
-                        current_version=__version__,
-                    ),
-                    prefix="VERS",
+                    "No newer version in the local cache.",
+                    prefix="VERSION",
                 )
         else:
-            log_warning_safe(
-                logger, safe_format("Unable to check for updates"), prefix="VERS"
+            log_info_safe(
+                logger, "No cached version check result yet.", prefix="VERSION"
             )
         sys.exit(0)
 

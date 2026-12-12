@@ -23,3 +23,6 @@ colorlog>=6.7.0
 
 # Type extensions for Python < 3.11 compatibility
 typing_extensions>=4.0.0
+
+# Version comparison for update notices
+packaging>=21.0

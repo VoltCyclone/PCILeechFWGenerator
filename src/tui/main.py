@@ -289,7 +289,23 @@ class PCILeechTUI(App):
         yield Footer()
 
     def on_mount(self) -> None:
-        """Initialize the application"""
+        """Initialize the application."""
+        try:
+            from ..cli import version_checker
+
+            if not version_checker.updates_suppressed():
+                update = version_checker.get_cached_update()
+                if update is not None:
+                    self.notify(
+                        version_checker.format_update_notice(*update),
+                        severity="warning",
+                        timeout=10,
+                        markup=False,  # paths may contain [brackets]
+                    )
+                version_checker.refresh_in_background()
+        except Exception:
+            pass
+
         try:
             # Note: VirtualDeviceTable already adds columns in its __init__
             # No need to add columns here
