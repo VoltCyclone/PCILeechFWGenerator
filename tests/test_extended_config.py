@@ -196,3 +196,74 @@ def test_cyclic_donor_pointer_terminates():
 def test_unaligned_donor_pointer_terminates():
     img = _build([(0x100, 0x0001, 0x142), (0x140, 0x000E, 0)])
     _assert_in_bounds_and_terminates(img)
+
+
+def _relocated_cap(out: bytes, cap_id: int) -> int:
+    off = USER_EXT_CAP_START
+    for _ in range(64):
+        hdr = int.from_bytes(out[off : off + 4], "little")
+        if hdr & 0xFFFF == cap_id:
+            return off
+        off = hdr >> 20
+        if not off:
+            break
+    raise AssertionError(f"cap 0x{cap_id:04X} not in relocated chain")
+
+
+def _dword(buf: bytes, off: int) -> int:
+    return int.from_bytes(buf[off : off + 4], "little")
+
+
+def _aer_donor_with_logged_error() -> bytes:
+    # AER@0x100 -> L1SS@0x148 -> terminal, with the state a probed host leaves.
+    img = bytearray.fromhex(_build([(0x100, 0x0001, 0x148), (0x148, 0x001E, 0x000)]))
+    aer = 0x100
+    img[aer + 0x04 : aer + 0x08] = (0x00100000).to_bytes(4, "little")  # UR status
+    img[aer + 0x08 : aer + 0x0C] = (0x00400000).to_bytes(4, "little")  # UC mask
+    img[aer + 0x0C : aer + 0x10] = (0x00462030).to_bytes(4, "little")  # severity
+    img[aer + 0x10 : aer + 0x14] = (0x00002001).to_bytes(4, "little")  # CE status
+    img[aer + 0x14 : aer + 0x18] = (0x0000E000).to_bytes(4, "little")  # CE mask
+    # FEP=0x14, ECRC gen/check capable (5, 7) + enabled (6, 8)
+    img[aer + 0x18 : aer + 0x1C] = (0x000001F4).to_bytes(4, "little")
+    for i, word in enumerate((0x40000001, 0x0300000F, 0xFEE00000, 0x00000000)):
+        img[aer + 0x1C + 4 * i : aer + 0x20 + 4 * i] = word.to_bytes(4, "little")
+    l1ss = 0x148
+    img[l1ss + 0x04 : l1ss + 0x08] = (0x0028281F).to_bytes(4, "little")  # cap
+    img[l1ss + 0x08 : l1ss + 0x0C] = (0x4064000F).to_bytes(4, "little")  # ctrl1
+    img[l1ss + 0x0C : l1ss + 0x10] = (0x00000028).to_bytes(4, "little")  # ctrl2
+    return bytes(img)
+
+
+def test_relocated_aer_starts_with_no_logged_errors():
+    out = bytes.fromhex(build_relocated_extended_config(_aer_donor_with_logged_error().hex()))
+    aer = _relocated_cap(out, 0x0001)
+    assert _dword(out, aer + 0x04) == 0  # uncorrectable status
+    assert _dword(out, aer + 0x10) == 0  # correctable status
+    # FEP and the ECRC enables clear; the ECRC capable bits stay.
+    assert _dword(out, aer + 0x18) == 0x000000A0
+    assert out[aer + 0x1C : aer + 0x48] == bytes(0x2C)  # header/prefix logs
+
+
+def test_relocated_aer_keeps_masks_and_severity():
+    out = bytes.fromhex(build_relocated_extended_config(_aer_donor_with_logged_error().hex()))
+    aer = _relocated_cap(out, 0x0001)
+    assert _dword(out, aer + 0x08) == 0x00400000
+    assert _dword(out, aer + 0x0C) == 0x00462030
+    assert _dword(out, aer + 0x14) == 0x0000E000
+
+
+def test_relocated_l1ss_has_substates_disabled():
+    out = bytes.fromhex(build_relocated_extended_config(_aer_donor_with_logged_error().hex()))
+    l1ss = _relocated_cap(out, 0x001E)
+    assert _dword(out, l1ss + 0x04) == 0x0028281F  # capabilities kept
+    assert _dword(out, l1ss + 0x08) == 0x40640000  # enables cleared, timing kept
+    assert _dword(out, l1ss + 0x0C) == 0x00000028
+
+
+def test_short_aer_scrub_stays_inside_the_capability():
+    # AER sized 0x2C by its next pointer: the scrub must not touch the next cap.
+    img = bytearray.fromhex(_build([(0x100, 0x0001, 0x12C), (0x12C, 0x0018, 0x000)]))
+    img[0x130:0x134] = (0x12345678).to_bytes(4, "little")  # LTR body
+    out = bytes.fromhex(build_relocated_extended_config(img.hex()))
+    ltr = _relocated_cap(out, 0x0018)
+    assert _dword(out, ltr + 0x04) == 0x12345678

@@ -32,6 +32,28 @@ USER_EXT_CAP_START = 0x10C
 _AER_CAP_ID = 0x0001
 _DSN_CAP_ID = 0x0003
 _ARI_CAP_ID = 0x000E
+_L1SS_CAP_ID = 0x001E
+
+# AER registers that only hold runtime state. The donor capture is taken from
+# a running host, so they carry errors that host logged (and, in the Header
+# and TLP Prefix Logs, a TLP with its requester ID and address). A device
+# powers on with all of them clear, so the clone must too. Masks and severity
+# are kept as captured. Offsets are relative to the capability header.
+_AER_UNCOR_STATUS = 0x04
+_AER_COR_STATUS = 0x10
+_AER_CAP_CTRL = 0x18
+# First Error Pointer (4:0), ECRC Generation/Check Enable (6, 8), Multiple
+# Header Recording Enable (10), TLP Prefix Log Present (11).
+_AER_CAP_CTRL_RUNTIME_BITS = 0x1F | (1 << 6) | (1 << 8) | (1 << 10) | (1 << 11)
+# Header Log (0x1C-0x2B), Root Error Command/Status and Error Source ID
+# (0x2C-0x37, root ports only) and TLP Prefix Log (0x38-0x47).
+_AER_LOG_START = 0x1C
+_AER_LOG_END = 0x48
+
+# L1 PM Substates Control 1 enables (PCI-PM L1.2/L1.1, ASPM L1.2/L1.1, Link
+# Activation Interrupt). The donor's OS set them; they reset to 0.
+_L1SS_CTRL1 = 0x08
+_L1SS_CTRL1_ENABLE_BITS = 0x1F
 
 # Structure length to copy when the donor's next-pointer cannot size a
 # capability (terminal or pointing backwards). AER spans 0x00-0x47 when every
@@ -62,6 +84,29 @@ def _body_length(cap: CapabilityInfo, limit: int) -> int:
         # Terminal (or non-monotonic pointer): conservative fixed length.
         length = max(EXT_CAP_SIZE_DEFAULT, _EXT_CAP_LENGTH_FALLBACK.get(cap.cap_id, 0))
     return max(4, min(length, limit - cap.offset))
+
+
+def _clear_bits(out: bytearray, off: int, end: int, mask: int) -> None:
+    """Clear ``mask`` in the little-endian DWORD at ``off`` if it fits."""
+    if off + 4 > end:
+        return
+    reg = int.from_bytes(out[off : off + 4], "little")
+    out[off : off + 4] = (reg & ~mask & 0xFFFFFFFF).to_bytes(4, "little")
+
+
+def _clear_runtime_state(out: bytearray, cap_id: int, start: int, length: int) -> None:
+    """Reset the runtime-only registers of a relocated capability."""
+    end = start + length
+    if cap_id == _AER_CAP_ID:
+        _clear_bits(out, start + _AER_UNCOR_STATUS, end, 0xFFFFFFFF)
+        _clear_bits(out, start + _AER_COR_STATUS, end, 0xFFFFFFFF)
+        _clear_bits(out, start + _AER_CAP_CTRL, end, _AER_CAP_CTRL_RUNTIME_BITS)
+        log_start = start + _AER_LOG_START
+        log_end = min(end, start + _AER_LOG_END)
+        if log_end > log_start:
+            out[log_start:log_end] = bytes(log_end - log_start)
+    elif cap_id == _L1SS_CAP_ID:
+        _clear_bits(out, start + _L1SS_CTRL1, end, _L1SS_CTRL1_ENABLE_BITS)
 
 
 def build_relocated_extended_config(config_hex: str) -> str:
@@ -113,5 +158,6 @@ def build_relocated_extended_config(config_hex: str) -> str:
             reg = int.from_bytes(out[new_off + 4 : new_off + 8], "little")
             reg &= ~0xFF00  # clear Next Function Number (bits 15:8)
             out[new_off + 4 : new_off + 8] = reg.to_bytes(4, "little")
+        _clear_runtime_state(out, cap.cap_id, new_off, length)
 
     return out.hex()
