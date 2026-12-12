@@ -1117,7 +1117,14 @@ class PCILeechContextBuilder:
             try:
                 context["donor_has_user_ext_caps"] = has_user_extended_caps(hex_data)
             except (ValueError, IndexError):
-                pass
+                # Left unset on purpose: dsn_policy treats an unknown answer as
+                # "has caps" and keeps the hard DSN, so nothing is hidden.
+                log_warning_safe(
+                    self.logger,
+                    "Could not parse the donor extended capability chain; "
+                    "keeping the hard DSN on",
+                    prefix="PCIL",
+                )
 
         return context
 
