@@ -207,6 +207,13 @@ class DonorPCIeIPConfig:
     msix_pba_bir: Optional[int] = None  # 0..5
     msix_pba_offset: Optional[int] = None
 
+    # A9: MSI capability shape. None leaves the board default (MSI on, 64-bit,
+    # 1 vector). The MMC encoding is 0..5 for 1..32 vectors. Reserved 6 and 7
+    # are refused, never approximated.
+    msi_enabled: Optional[bool] = None
+    msi_64bit: Optional[bool] = None
+    msi_multiple_message_capable: Optional[int] = None
+
     # C3 — Capability enables. There is no AER enable: the hard AER is always
     # off (see HARD_AER_DISABLED_LINE).
     ari_forwarding_supported: Optional[bool] = None
@@ -281,8 +288,9 @@ def generate_pcie_ip_override_tcl(
     cpl-timeout, hard DSN off, see ``DonorPCIeIPConfig``). ``CONFIG.AER_Enabled false``
     is always written after them (see ``HARD_AER_DISABLED_LINE``).
 
-    Identity, ``CONFIG.Bar*``, ``CONFIG.MSIx_*``, ``CONFIG.Cpl_Timeout_*``,
-    ``CONFIG.AER_Enabled`` and ``CONFIG.DSN_Enabled`` are mandatory: a setter failure raises, and after
+    Identity, ``CONFIG.Bar*``, ``CONFIG.MSIx_*``, the MSI shape keys,
+    ``CONFIG.Cpl_Timeout_*``, ``CONFIG.AER_Enabled`` and ``CONFIG.DSN_Enabled``
+    are mandatory: a setter failure raises, and after
     every write their effective values are read back with ``get_property`` so
     an ignored or later-reverted value also raises. Other fields only warn when the core
     does not expose them.
@@ -572,11 +580,52 @@ def msix_ip_unrepresentable(
     return pcie_7x_unrepresentable(table_size, table_offset, pba_offset)
 
 
+# Multiple_Message_Capable token for each MMC encoding (Message Control bits
+# 3:1). Only 1_vector and 32_vectors were confirmed against Vivado 2026.1. The
+# others follow the same spelling.
+_MSI_MMC_TOKENS = (
+    "1_vector",
+    "2_vectors",
+    "4_vectors",
+    "8_vectors",
+    "16_vectors",
+    "32_vectors",
+)
+_MSI_KEYS = frozenset(
+    {"CONFIG.MSI_Enabled", "CONFIG.MSI_64b", "CONFIG.Multiple_Message_Capable"}
+)
+
+
+def _format_msi_lines(extra: "DonorPCIeIPConfig") -> "list[str]":
+    """Emit the donor MSI shape. A donor without MSI gets MSI_Enabled false.
+
+    MSI_Vec_Mask and Legacy_Interrupt are not emitted: Vivado 2026.1 accepts
+    the write and then reads back the stock value.
+    """
+    if extra.msi_enabled is None:
+        return []
+    if not extra.msi_enabled:
+        return ["CONFIG.MSI_Enabled false"]
+    out = ["CONFIG.MSI_Enabled true"]
+    if extra.msi_64bit is not None:
+        out.append(f"CONFIG.MSI_64b {_tcl_bool(extra.msi_64bit)}")
+    mmc = extra.msi_multiple_message_capable
+    if mmc is not None:
+        if not 0 <= mmc < len(_MSI_MMC_TOKENS):
+            raise ValueError(
+                f"MSI Multiple Message Capable encoding {mmc} is reserved "
+                "(valid 0..5 for 1..32 vectors)"
+            )
+        out.append(f"CONFIG.Multiple_Message_Capable {_MSI_MMC_TOKENS[mmc]}")
+    return out
+
+
 def _is_mandatory_key(key: str) -> bool:
     return (
         key in _IDENTITY_KEYS
         or key.startswith("CONFIG.Bar")
         or key.startswith("CONFIG.MSIx_")
+        or key in _MSI_KEYS
         # Emitted only when the donor reports a representable policy, so a
         # rejected or ignored write is a fidelity failure, not a version skew.
         or key.startswith("CONFIG.Cpl_Timeout_")
@@ -891,6 +940,8 @@ def _format_extra_config_lines(extra: "DonorPCIeIPConfig") -> list[str]:
             out.append(f"CONFIG.MSIx_PBA_BIR {pba_bir}")
             out.append(f"CONFIG.MSIx_PBA_Offset {fields['CONFIG.MSIx_PBA_Offset']}")
 
+    out.extend(_format_msi_lines(extra))
+
     if extra.ari_forwarding_supported is not None:
         out.append(
             f"CONFIG.ARI_Forwarding_Supported {_tcl_bool(extra.ari_forwarding_supported)}"
@@ -1106,6 +1157,11 @@ def donor_pcie_ip_config_from_result(result: dict) -> "DonorPCIeIPConfig":
     link_speed = _coerce_int(template_context.get("pcie_max_link_speed"))
     link_width = _coerce_int(template_context.get("pcie_max_link_width"))
     ari_forwarding_supported = _coerce_bool(device_config.get("ari_capable"))
+    msi_enabled = _coerce_bool(device_config.get("msi_supported"))
+    msi_64bit = msi_mmc = None
+    if msi_enabled:
+        msi_64bit = _coerce_bool(device_config.get("msi_64bit_capable"))
+        msi_mmc = _coerce_int(device_config.get("msi_multiple_message_capable"))
 
     cpl_ranges = device_config.get("cpl_timeout_ranges")
     if not isinstance(cpl_ranges, str) or not cpl_ranges:
@@ -1191,6 +1247,9 @@ def donor_pcie_ip_config_from_result(result: dict) -> "DonorPCIeIPConfig":
         msix_table_offset=msix_table_offset,
         msix_pba_bir=msix_pba_bir,
         msix_pba_offset=msix_pba_offset,
+        msi_enabled=msi_enabled,
+        msi_64bit=msi_64bit,
+        msi_multiple_message_capable=msi_mmc,
         ari_forwarding_supported=ari_forwarding_supported,
         cpl_timeout_ranges=cpl_ranges,
         cpl_timeout_disable_supported=cpl_disable,

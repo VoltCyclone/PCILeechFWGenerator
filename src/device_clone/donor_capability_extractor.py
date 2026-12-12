@@ -141,6 +141,43 @@ def extract_cpl_timeout_caps(hex_data: str) -> dict:
     }
 
 
+_STD_CAP_ID_MSI = 0x05
+
+
+def extract_msi_caps(hex_data: str) -> dict:
+    """Return the donor MSI capability shape for the IP override.
+
+    ``msi_supported`` is False when the chain walks cleanly without an MSI cap
+    (05h). ``msi_64bit_capable`` is Message Control bit 7, and
+    ``msi_multiple_message_capable`` is bits 3:1 (the MMC encoding, 0..5 for
+    1..32 vectors). All three are None when the capture does not parse.
+    """
+    result: dict = {
+        "msi_supported": None,
+        "msi_64bit_capable": None,
+        "msi_multiple_message_capable": None,
+    }
+    cs = _safe_config_space(hex_data)
+    if cs is None:
+        return result
+    try:
+        for cap in CapabilityWalker(cs).walk_standard_capabilities():
+            if cap.cap_id != _STD_CAP_ID_MSI:
+                continue
+            if not cs.has_data(cap.offset + 2, 2):
+                return result
+            control = cs.read_word(cap.offset + 2)
+            return {
+                "msi_supported": True,
+                "msi_64bit_capable": bool(control & 0x0080),
+                "msi_multiple_message_capable": (control >> 1) & 0x7,
+            }
+    except (IndexError, ValueError):
+        return result
+    result["msi_supported"] = False
+    return result
+
+
 def extract_donor_capabilities(hex_data: str) -> dict:
     """Extract all donor capabilities relevant to the IP override.
 
@@ -149,10 +186,12 @@ def extract_donor_capabilities(hex_data: str) -> dict:
     never raises — caller can splat into device_config.
     """
     cpl = extract_cpl_timeout_caps(hex_data)
+    msi = extract_msi_caps(hex_data)
     return {
         "dsn_value": extract_dsn_value(hex_data),
         "supports_aer": extract_aer_supported(hex_data),
         "ari_capable": extract_ari_supported(hex_data),
         "cpl_timeout_ranges": cpl["cpl_timeout_ranges"],
         "cpl_timeout_disable_sup": cpl["cpl_timeout_disable_supported"],
+        **msi,
     }

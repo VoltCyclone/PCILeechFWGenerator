@@ -679,6 +679,97 @@ _FAKE_GENERATE_PROJECT = textwrap.dedent("""\
     """)
 
 
+class TestMsiEmission:
+    """Donor MSI shape (A9). Vec_Mask and Legacy_Interrupt are never emitted."""
+
+    def _tcl(self, **kw):
+        return generate_pcie_ip_override_tcl(
+            _intel_donor(), extra=DonorPCIeIPConfig(**kw)
+        )
+
+    def test_unknown_leaves_board_default(self):
+        tcl = self._tcl()
+        assert "CONFIG.MSI_" not in tcl
+        assert "Multiple_Message_Capable" not in tcl
+
+    def test_absent_msi_disables_only(self):
+        tcl = self._tcl(
+            msi_enabled=False, msi_64bit=True, msi_multiple_message_capable=5
+        )
+        assert "        CONFIG.MSI_Enabled false\n" in tcl
+        assert "CONFIG.MSI_64b" not in tcl
+        assert "Multiple_Message_Capable" not in tcl
+        assert "dict set _pcileech_required CONFIG.MSI_Enabled bool" in tcl
+
+    @pytest.mark.parametrize(
+        "mmc,token",
+        [
+            (0, "1_vector"),
+            (1, "2_vectors"),
+            (2, "4_vectors"),
+            (3, "8_vectors"),
+            (4, "16_vectors"),
+            (5, "32_vectors"),
+        ],
+    )
+    def test_present_msi_clones_shape(self, mmc, token):
+        tcl = self._tcl(
+            msi_enabled=True, msi_64bit=False, msi_multiple_message_capable=mmc
+        )
+        assert "        CONFIG.MSI_Enabled true\n" in tcl
+        assert "        CONFIG.MSI_64b false\n" in tcl
+        assert f"        CONFIG.Multiple_Message_Capable {token}\n" in tcl
+        assert "dict set _pcileech_required CONFIG.MSI_64b bool" in tcl
+        assert (
+            "dict set _pcileech_required CONFIG.Multiple_Message_Capable token" in tcl
+        )
+
+    def test_never_emits_ignored_keys(self):
+        tcl = self._tcl(
+            msi_enabled=True, msi_64bit=True, msi_multiple_message_capable=3
+        )
+        assert "MSI_Vec_Mask" not in tcl
+        assert "Legacy_Interrupt" not in tcl
+
+    @pytest.mark.parametrize("mmc", [6, 7, -1])
+    def test_reserved_mmc_refused(self, mmc):
+        with pytest.raises(ValueError, match="reserved"):
+            self._tcl(msi_enabled=True, msi_multiple_message_capable=mmc)
+
+    @pytest.mark.parametrize(
+        "device_config,expected",
+        [
+            ({}, (None, None, None)),
+            ({"msi_supported": False}, (False, None, None)),
+            (
+                {
+                    "msi_supported": False,
+                    "msi_64bit_capable": True,
+                    "msi_multiple_message_capable": 2,
+                },
+                (False, None, None),
+            ),
+            (
+                {
+                    "msi_supported": True,
+                    "msi_64bit_capable": True,
+                    "msi_multiple_message_capable": 5,
+                },
+                (True, True, 5),
+            ),
+        ],
+    )
+    def test_extractor_reads_device_config(self, device_config, expected):
+        cfg = override.donor_pcie_ip_config_from_result(
+            {"template_context": {"device_config": device_config}}
+        )
+        assert (
+            cfg.msi_enabled,
+            cfg.msi_64bit,
+            cfg.msi_multiple_message_capable,
+        ) == expected
+
+
 class TestApplyWithExtra:
     def test_extra_is_forwarded_to_override_file(self, tmp_path):
         from pcileechfwgenerator.vivado_handling.pcie_ip_donor_override import (

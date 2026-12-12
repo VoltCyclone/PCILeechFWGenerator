@@ -223,6 +223,9 @@ class TestExtractDonorCapabilities:
             "ari_capable": True,
             "cpl_timeout_ranges": "ABCD",
             "cpl_timeout_disable_sup": True,
+            "msi_supported": False,
+            "msi_64bit_capable": None,
+            "msi_multiple_message_capable": None,
         }
 
     def test_returns_all_none_on_malformed_hex(self):
@@ -233,6 +236,9 @@ class TestExtractDonorCapabilities:
             "ari_capable": None,
             "cpl_timeout_ranges": None,
             "cpl_timeout_disable_sup": None,
+            "msi_supported": None,
+            "msi_64bit_capable": None,
+            "msi_multiple_message_capable": None,
         }
 
     def test_keys_match_override_extractor_read_paths(self):
@@ -243,4 +249,60 @@ class TestExtractDonorCapabilities:
             "ari_capable",
             "cpl_timeout_ranges",
             "cpl_timeout_disable_sup",
+            "msi_supported",
+            "msi_64bit_capable",
+            "msi_multiple_message_capable",
         }
+
+
+from pcileechfwgenerator.device_clone.donor_capability_extractor import (  # noqa: E402
+    extract_msi_caps,
+)
+
+
+def _std_caps_hex(caps: list[tuple[int, int]]) -> str:
+    """caps: (cap_id, message_control) laid out 0x10 apart from 0x40."""
+    data = bytearray(256)
+    data[0x06] = 0x10
+    data[0x34] = 0x40 if caps else 0
+    for i, (cap_id, control) in enumerate(caps):
+        off = 0x40 + i * 0x10
+        nxt = off + 0x10 if i + 1 < len(caps) else 0
+        data[off] = cap_id
+        data[off + 1] = nxt
+        data[off + 2 : off + 4] = control.to_bytes(2, "little")
+    return data.hex()
+
+
+class TestExtractMsiCaps:
+    @pytest.mark.parametrize(
+        "control,is_64,mmc",
+        [
+            (0x0000, False, 0),
+            (0x0080, True, 0),
+            (0x008A, True, 5),  # 32 vectors
+            (0x0186, True, 3),  # per-vector masking (bit 8) is ignored
+            (0x00F1, True, 0),  # MME and Enable are runtime state
+        ],
+    )
+    def test_reads_message_control(self, control, is_64, mmc):
+        hex_cs = _std_caps_hex([(0x01, 0x0003), (0x05, control), (0x10, 0x0002)])
+        assert extract_msi_caps(hex_cs) == {
+            "msi_supported": True,
+            "msi_64bit_capable": is_64,
+            "msi_multiple_message_capable": mmc,
+        }
+
+    def test_no_msi_cap(self):
+        hex_cs = _std_caps_hex([(0x01, 0x0003), (0x11, 0x0007), (0x10, 0x0002)])
+        assert extract_msi_caps(hex_cs) == {
+            "msi_supported": False,
+            "msi_64bit_capable": None,
+            "msi_multiple_message_capable": None,
+        }
+
+    def test_no_capability_list(self):
+        assert extract_msi_caps(_std_caps_hex([]))["msi_supported"] is False
+
+    def test_malformed_hex(self):
+        assert extract_msi_caps("not-hex")["msi_supported"] is None
