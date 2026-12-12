@@ -7,7 +7,17 @@ from conventional-commit messages by git-cliff.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.24.11] - 2026-12-12
+
+### Bug Fixes
+
+- Clone the donor DSN, MSI shape and power-on AER state ([#745](https://github.com/voltcyclone/PCILeechFWGenerator/pull/745)) (4926231)
+
 ## [0.24.10] - 2026-12-12
+
+### Documentation
+
+- Release v0.24.10 *(changelog)* (4329621)
 
 ### Features
 
