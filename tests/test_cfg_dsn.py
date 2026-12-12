@@ -56,11 +56,13 @@ class TestPolicy:
         clone = resolve_clone_dsn(None, has_user_ext_caps=False, **_ids())
         assert (clone.enabled, clone.value, clone.source) == (False, 0, "disabled")
 
-    @pytest.mark.parametrize("has_caps", [True, None])
-    def test_no_dsn_with_ext_caps_uses_deterministic(self, has_caps):
+    @pytest.mark.parametrize(
+        "has_caps,source", [(True, "deterministic"), (None, "unverified")]
+    )
+    def test_no_dsn_with_ext_caps_uses_deterministic(self, has_caps, source):
         clone = resolve_clone_dsn(None, has_user_ext_caps=has_caps, **_ids())
         assert clone.enabled is True
-        assert clone.source == "deterministic"
+        assert clone.source == source
         assert clone.value == deterministic_dsn(0x8086, 0x10D3, 0x8086, 1)
         assert clone.value != 0
 
@@ -81,7 +83,7 @@ class TestPolicy:
         assert clone_dsn_for_donor(ctx, DONOR).source == "disabled"
         ctx = {"donor_has_user_ext_caps": True}
         assert clone_dsn_for_donor(ctx, DONOR).source == "deterministic"
-        assert clone_dsn_for_donor({}, DONOR).source == "deterministic"
+        assert clone_dsn_for_donor({}, DONOR).source == "unverified"
 
 
 class TestPatcher:
@@ -204,7 +206,9 @@ class TestBuildHook:
             )
         assert "64'hDEADBEEF01001B21" in cfg
         assert "CONFIG.DSN_Enabled" not in override
-        assert "donor DSN 0xDEADBEEF01001B21" in caplog.text
+        assert "Patched cfg_dsn with the donor DSN" in caplog.text
+        # The serial is a per-unit identifier: never in the build log.
+        assert "DEADBEEF01001B21" not in caplog.text.upper()
 
     def test_no_dsn_no_ext_caps(self, tmp_path, caplog):
         with caplog.at_level(logging.INFO):
@@ -221,9 +225,21 @@ class TestBuildHook:
         assert f"64'h{value:016X}" in cfg
         assert "CONFIG.DSN_Enabled" not in override
         assert any(
-            rec.levelno == logging.WARNING and "advertises a DSN" in rec.getMessage()
+            rec.levelno == logging.WARNING
+            and "deterministic DSN the donor lacks" in rec.getMessage()
             for rec in caplog.records
         )
+
+    def test_capture_without_ext_cap_info_says_so(self, tmp_path, caplog):
+        with caplog.at_level(logging.INFO):
+            override, cfg = self._run(tmp_path, {})
+        value = deterministic_dsn(0x8086, 0x10D3, 0x8086, 1)
+        assert f"64'h{value:016X}" in cfg
+        warnings = [
+            r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
+        ]
+        assert any("does not record whether" in m for m in warnings)
+        assert not any(m.startswith("Donor has no DSN but") for m in warnings)
 
     def test_missing_cfg_only_warns(self, tmp_path, caplog):
         with caplog.at_level(logging.INFO):

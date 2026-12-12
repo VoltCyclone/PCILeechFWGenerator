@@ -2472,12 +2472,11 @@ class FirmwareBuilder:
                 prefix="BUILD",
             )
         elif clone.source == "donor":
+            # The DSN is a per-unit identifier and build logs get shared, so
+            # the value stays out of the log.
             log_info_safe(
                 self.logger,
-                safe_format(
-                    "  • Patched cfg_dsn with the donor DSN 0x{dsn:016X}",
-                    dsn=clone.value,
-                ),
+                "  • Patched cfg_dsn with the donor DSN",
                 prefix="BUILD",
             )
         elif clone.source == "disabled":
@@ -2487,15 +2486,21 @@ class FirmwareBuilder:
                 "disabled, cfg_dsn set to 0",
                 prefix="BUILD",
             )
+        elif clone.source == "unverified":
+            log_warning_safe(
+                self.logger,
+                "The donor capture has no DSN and does not record whether the "
+                "donor has extended capabilities. The hard DSN stays on with a "
+                "deterministic value so no extended capability is hidden. "
+                "Re-collect the donor to clone it exactly",
+                prefix="BUILD",
+            )
         else:
             log_warning_safe(
                 self.logger,
-                safe_format(
-                    "Donor has no DSN but has extended capabilities. The hard DSN "
-                    "stays on to keep them, so the clone advertises a DSN the "
-                    "donor lacks (deterministic 0x{dsn:016X})",
-                    dsn=clone.value,
-                ),
+                "Donor has no DSN but has extended capabilities. The hard DSN "
+                "stays on to keep them, so the clone advertises a deterministic "
+                "DSN the donor lacks",
                 prefix="BUILD",
             )
 

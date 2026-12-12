@@ -15,10 +15,10 @@ from __future__ import annotations
 
 from typing import Optional
 
-from pcileechfwgenerator.pci_capability.core import (
-    CapabilityWalker,
-    ConfigSpace,
-)
+from pcileechfwgenerator.pci_capability.constants import \
+    TWO_BYTE_HEADER_CAPABILITIES
+from pcileechfwgenerator.pci_capability.core import (CapabilityWalker,
+                                                     ConfigSpace)
 
 _EXT_CAP_ID_AER = 0x0001
 _EXT_CAP_ID_DSN = 0x0003
@@ -174,8 +174,40 @@ def extract_msi_caps(hex_data: str) -> dict:
             }
     except (IndexError, ValueError):
         return result
-    result["msi_supported"] = False
+    # The walker stops quietly on a looping or out-of-range pointer, so only a
+    # list that reaches its terminating 0 proves the donor has no MSI.
+    if _std_cap_list_terminates(cs):
+        result["msi_supported"] = False
     return result
+
+
+def _std_cap_list_terminates(cs: ConfigSpace) -> bool:
+    """Return True if the standard capability list ends cleanly at a 0 pointer.
+
+    A device without the Capabilities List status bit has an empty list, which
+    also counts as clean.
+    """
+    try:
+        if not cs.has_data(0x06, 2) or not cs.read_word(0x06) & 0x0010:
+            return True
+        if not cs.has_data(0x34, 1):
+            return False
+        # Same next-pointer rules as CapabilityWalker.walk_standard_capabilities.
+        ptr = cs.read_byte(0x34)
+        visited = set()
+        while ptr:
+            if ptr < 0x40 or ptr in visited or not cs.has_data(ptr, 2):
+                return False
+            visited.add(ptr)
+            if cs.read_byte(ptr) in TWO_BYTE_HEADER_CAPABILITIES:
+                if not cs.has_data(ptr, 3):
+                    return False
+                ptr = cs.read_byte(ptr + 2)
+            else:
+                ptr = cs.read_byte(ptr + 1)
+    except (IndexError, ValueError):
+        return False
+    return True
 
 
 def extract_donor_capabilities(hex_data: str) -> dict:

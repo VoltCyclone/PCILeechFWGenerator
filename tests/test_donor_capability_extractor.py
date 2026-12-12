@@ -306,3 +306,19 @@ class TestExtractMsiCaps:
 
     def test_malformed_hex(self):
         assert extract_msi_caps("not-hex")["msi_supported"] is None
+
+    def test_looping_list_without_msi_is_unknown(self):
+        # PM -> PCIe -> back to PM: the walk never reaches a 0 next pointer.
+        data = bytearray.fromhex(_std_caps_hex([(0x01, 0x0003), (0x10, 0x0002)]))
+        data[0x51] = 0x40
+        assert extract_msi_caps(data.hex())["msi_supported"] is None
+
+    def test_out_of_range_pointer_without_msi_is_unknown(self):
+        data = bytearray.fromhex(_std_caps_hex([(0x01, 0x0003), (0x10, 0x0002)]))
+        data[0x51] = 0x20  # into the header, not a capability
+        assert extract_msi_caps(data.hex())["msi_supported"] is None
+
+    def test_msi_before_a_broken_link_is_still_found(self):
+        data = bytearray.fromhex(_std_caps_hex([(0x05, 0x0080), (0x10, 0x0002)]))
+        data[0x51] = 0x40
+        assert extract_msi_caps(data.hex())["msi_supported"] is True

@@ -20,7 +20,9 @@ class CloneDsn:
     """Hard DSN state for a clone.
 
     ``source`` is ``donor`` (the donor's own DSN), ``deterministic`` (the donor
-    has none, but the capability stays on to keep its extended chain) or
+    has none, but the capability stays on to keep its extended chain),
+    ``unverified`` (the capture did not say whether the donor has extended
+    caps, so the capability stays on with the deterministic value) or
     ``disabled`` (the capability is off and ``value`` is 0).
     """
 
@@ -79,5 +81,5 @@ def resolve_clone_dsn(
         value=deterministic_dsn(
             vendor_id, device_id, subsystem_vendor_id, subsystem_id
         ),
-        source="deterministic",
+        source="unverified" if has_user_ext_caps is None else "deterministic",
     )
