@@ -72,6 +72,27 @@ def _aer_donor_image(*, aer_terminal: bool = False) -> bytes:
     return bytes(img)
 
 
+def _scrubbed_aer_body(body: bytes) -> bytes:
+    """AER bytes +0x04..+0x2B as relocation leaves them: runtime state cleared.
+
+    Status registers, First Error Pointer, the ECRC/multi-header enables and
+    the Header Log reset to 0; masks, severity and capability bits survive.
+    """
+    out = bytearray(body)
+
+    def dword(rel: int) -> int:
+        return int.from_bytes(out[rel - 4 : rel], "little")
+
+    def put(rel: int, value: int) -> None:
+        out[rel - 4 : rel] = value.to_bytes(4, "little")
+
+    put(0x04, 0)
+    put(0x10, 0)
+    put(0x18, dword(0x18) & ~0xD5F)
+    out[0x1C - 4 :] = bytes(len(out) - (0x1C - 4))
+    return bytes(out)
+
+
 def _relocated(image: bytes) -> bytes:
     return bytes.fromhex(build_relocated_extended_config(image.hex()))
 
@@ -139,9 +160,9 @@ class TestRelocatedAer:
         assert header >> 20 == ltr
         assert int.from_bytes(out[ltr : ltr + 4], "little") & 0xFFFF == LTR_ID
         assert int.from_bytes(out[ltr : ltr + 4], "little") >> 20 == 0
-        # Every AER register after the header is copied unchanged.
+        # Masks and severity are copied; runtime error state starts clear.
         assert out[USER_EXT_CAP_START + 4 : USER_EXT_CAP_START + 0x2C] == (
-            donor[0x104:0x12C]
+            _scrubbed_aer_body(donor[0x104:0x12C])
         )
 
     def test_terminal_aer_keeps_its_header_log(self):
@@ -151,9 +172,9 @@ class TestRelocatedAer:
             out[USER_EXT_CAP_START : USER_EXT_CAP_START + 4], "little"
         )
         assert header == AER_ID | (1 << 16)
-        # Header Log ends at +0x2B; all of it survives relocation.
+        # The full 0x48 bytes are placed; the Header Log (to +0x2B) is cleared.
         assert out[USER_EXT_CAP_START + 4 : USER_EXT_CAP_START + 0x2C] == (
-            donor[0x104:0x12C]
+            _scrubbed_aer_body(donor[0x104:0x12C])
         )
 
     def test_backward_pointing_aer_is_not_overlapped(self):
@@ -171,7 +192,7 @@ class TestRelocatedAer:
         header = int.from_bytes(out[aer : aer + 4], "little")
         assert header & 0xFFFF == AER_ID
         assert header >> 20 == aer + 0x48
-        assert out[aer + 4 : aer + 0x2C] == bytes(img[0x184:0x1AC])
+        assert out[aer + 4 : aer + 0x2C] == _scrubbed_aer_body(bytes(img[0x184:0x1AC]))
 
 
 class TestHostWalk:

@@ -60,7 +60,7 @@ def _msix_extra(*, is_64bit: bool = True) -> DonorPCIeIPConfig:
         msix_table_offset=0x3000,
         msix_pba_bir=0,
         msix_pba_offset=0x2000,
-        dsn_value=0,
+        max_payload_size=256,
         bar_aperture_size=0x4000,
         bar_is_memory=True,
         bar_is_64bit=is_64bit,
@@ -220,7 +220,7 @@ class TestMandatoryOverrideContract:
 
     def test_optional_setter_failure_only_warns(self):
         tcl = generate_pcie_ip_override_tcl(_capture_donor(), extra=_msix_extra())
-        err, state = _run(tcl, fail_keys=("CONFIG.DSN_HEX1",))
+        err, state = _run(tcl, fail_keys=("CONFIG.Max_Payload_Size",))
         assert err is None
         assert state["generated"]
 
@@ -331,12 +331,12 @@ class TestCompletionTimeoutContract:
         assert not state["generated"]
 
     def test_later_write_reverting_range_raises(self):
-        # DSN is written after the completion-timeout block; a core that
-        # restores its previous range as a side effect must be caught.
+        # AER_Enabled is written after the completion-timeout block. A core
+        # that restores its previous range as a side effect must be caught.
         tcl = generate_pcie_ip_override_tcl(_capture_donor(), extra=_cpl_extra())
         err, state = _run(
             tcl,
-            reverts={"CONFIG.DSN_HEX1": "CONFIG.Cpl_Timeout_Range Range_B"},
+            reverts={"CONFIG.AER_Enabled": "CONFIG.Cpl_Timeout_Range Range_B"},
         )
         assert err is not None
         assert "CONFIG.Cpl_Timeout_Range (expected" in err

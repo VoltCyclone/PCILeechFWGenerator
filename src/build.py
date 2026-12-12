@@ -2335,6 +2335,8 @@ class FirmwareBuilder:
                     prefix="BUILD",
                 )
 
+        self._patch_cfg_dsn(result, donor, src_dir)
+
         # Override the Vivado PCIe IP CONFIG so donor IDs reach the IP
         # block itself, not just the cfgspace shadow.
         extra_ip_cfg = None
@@ -2433,6 +2435,72 @@ class FirmwareBuilder:
                     "XCI donor-ID baseline patch skipped: {err}",
                     err=str(e),
                 ),
+                prefix="BUILD",
+            )
+
+    def _patch_cfg_dsn(self, result: Dict[str, Any], donor: Any, src_dir: Path) -> None:
+        """Write the clone DSN into the staged ``pcileech_pcie_cfg_a7.sv``.
+
+        The hard DSN reports the cfg_dsn port, and the board RTL resets it to
+        the stock PCILeech serial. ``dsn_policy`` picks the value, and the IP
+        override reads the same policy for DSN_Enabled.
+        """
+        from pcileechfwgenerator.vivado_handling.cfg_dsn_patcher import (
+            CfgDsnPatchError,
+            apply_cfg_dsn_patch,
+            clone_dsn_for_donor,
+        )
+
+        clone = clone_dsn_for_donor(result.get("template_context") or {}, donor)
+        try:
+            summary = apply_cfg_dsn_patch(src_dir, clone.value)
+        except CfgDsnPatchError as e:
+            log_error_safe(
+                self.logger,
+                safe_format("cfg_dsn patch failed: {err}", err=str(e)),
+                prefix="BUILD",
+            )
+            raise
+
+        if not summary.get("processed"):
+            log_warning_safe(
+                self.logger,
+                safe_format(
+                    "cfg_dsn not patched: {reason}",
+                    reason=summary.get("reason", "unknown"),
+                ),
+                prefix="BUILD",
+            )
+        elif clone.source == "donor":
+            # The DSN is a per-unit identifier and build logs get shared, so
+            # the value stays out of the log.
+            log_info_safe(
+                self.logger,
+                "  • Patched cfg_dsn with the donor DSN",
+                prefix="BUILD",
+            )
+        elif clone.source == "disabled":
+            log_info_safe(
+                self.logger,
+                "  • Donor has no DSN and no extended capabilities: hard DSN "
+                "disabled, cfg_dsn set to 0",
+                prefix="BUILD",
+            )
+        elif clone.source == "unverified":
+            log_warning_safe(
+                self.logger,
+                "The donor capture has no DSN and does not record whether the "
+                "donor has extended capabilities. The hard DSN stays on with a "
+                "deterministic value so no extended capability is hidden. "
+                "Re-collect the donor to clone it exactly",
+                prefix="BUILD",
+            )
+        else:
+            log_warning_safe(
+                self.logger,
+                "Donor has no DSN but has extended capabilities. The hard DSN "
+                "stays on to keep them, so the clone advertises a deterministic "
+                "DSN the donor lacks",
                 prefix="BUILD",
             )
 

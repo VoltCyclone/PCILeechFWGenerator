@@ -15,10 +15,10 @@ from __future__ import annotations
 
 from typing import Optional
 
-from pcileechfwgenerator.pci_capability.core import (
-    CapabilityWalker,
-    ConfigSpace,
-)
+from pcileechfwgenerator.pci_capability.constants import \
+    TWO_BYTE_HEADER_CAPABILITIES
+from pcileechfwgenerator.pci_capability.core import (CapabilityWalker,
+                                                     ConfigSpace)
 
 _EXT_CAP_ID_AER = 0x0001
 _EXT_CAP_ID_DSN = 0x0003
@@ -141,6 +141,75 @@ def extract_cpl_timeout_caps(hex_data: str) -> dict:
     }
 
 
+_STD_CAP_ID_MSI = 0x05
+
+
+def extract_msi_caps(hex_data: str) -> dict:
+    """Return the donor MSI capability shape for the IP override.
+
+    ``msi_supported`` is False when the chain walks cleanly without an MSI cap
+    (05h). ``msi_64bit_capable`` is Message Control bit 7, and
+    ``msi_multiple_message_capable`` is bits 3:1 (the MMC encoding, 0..5 for
+    1..32 vectors). All three are None when the capture does not parse.
+    """
+    result: dict = {
+        "msi_supported": None,
+        "msi_64bit_capable": None,
+        "msi_multiple_message_capable": None,
+    }
+    cs = _safe_config_space(hex_data)
+    if cs is None:
+        return result
+    try:
+        for cap in CapabilityWalker(cs).walk_standard_capabilities():
+            if cap.cap_id != _STD_CAP_ID_MSI:
+                continue
+            if not cs.has_data(cap.offset + 2, 2):
+                return result
+            control = cs.read_word(cap.offset + 2)
+            return {
+                "msi_supported": True,
+                "msi_64bit_capable": bool(control & 0x0080),
+                "msi_multiple_message_capable": (control >> 1) & 0x7,
+            }
+    except (IndexError, ValueError):
+        return result
+    # The walker stops quietly on a looping or out-of-range pointer, so only a
+    # list that reaches its terminating 0 proves the donor has no MSI.
+    if _std_cap_list_terminates(cs):
+        result["msi_supported"] = False
+    return result
+
+
+def _std_cap_list_terminates(cs: ConfigSpace) -> bool:
+    """Return True if the standard capability list ends cleanly at a 0 pointer.
+
+    A device without the Capabilities List status bit has an empty list, which
+    also counts as clean.
+    """
+    try:
+        if not cs.has_data(0x06, 2) or not cs.read_word(0x06) & 0x0010:
+            return True
+        if not cs.has_data(0x34, 1):
+            return False
+        # Same next-pointer rules as CapabilityWalker.walk_standard_capabilities.
+        ptr = cs.read_byte(0x34)
+        visited = set()
+        while ptr:
+            if ptr < 0x40 or ptr in visited or not cs.has_data(ptr, 2):
+                return False
+            visited.add(ptr)
+            if cs.read_byte(ptr) in TWO_BYTE_HEADER_CAPABILITIES:
+                if not cs.has_data(ptr, 3):
+                    return False
+                ptr = cs.read_byte(ptr + 2)
+            else:
+                ptr = cs.read_byte(ptr + 1)
+    except (IndexError, ValueError):
+        return False
+    return True
+
+
 def extract_donor_capabilities(hex_data: str) -> dict:
     """Extract all donor capabilities relevant to the IP override.
 
@@ -149,10 +218,12 @@ def extract_donor_capabilities(hex_data: str) -> dict:
     never raises — caller can splat into device_config.
     """
     cpl = extract_cpl_timeout_caps(hex_data)
+    msi = extract_msi_caps(hex_data)
     return {
         "dsn_value": extract_dsn_value(hex_data),
         "supports_aer": extract_aer_supported(hex_data),
         "ari_capable": extract_ari_supported(hex_data),
         "cpl_timeout_ranges": cpl["cpl_timeout_ranges"],
         "cpl_timeout_disable_sup": cpl["cpl_timeout_disable_supported"],
+        **msi,
     }

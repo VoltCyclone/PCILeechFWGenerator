@@ -16,7 +16,10 @@ it. Board project scripts are not staged.
 Coverage:
 
 - closed end-to-end: Class_Code (A4), LinkCap (A7), MPS (A8),
-  DSN (C2), ARI (C3), Cpl_Timeout (D2), served BAR aperture (A5)
+  ARI (C3), Cpl_Timeout (D2), served BAR aperture (A5)
+- DSN (C2): pcie_7x has no DSN value parameter. The hard DSN reports the
+  board's cfg_dsn port, which ``cfg_dsn_patcher`` sets in the staged RTL. This
+  module only turns the hard DSN off when ``dsn_policy`` says to.
 - AER (C1) is never taken from the donor: the hard AER is always disabled
   and the donor's AER is served from the shadow extended space instead (see
   ``HARD_AER_DISABLED_LINE``).
@@ -28,12 +31,6 @@ Coverage:
 - not yet implemented: UltraScale+ IP property names. The emitter targets the
   Xilinx 7-series IP property schema only.
 
-Note on DSN: sv_context_builder.py also writes ``device_serial_number_int``
-into an ``enhanced_context`` dict (separate from template_context) used for
-SystemVerilog rendering. Our override pipeline uses the producer added by
-donor_capability_extractor.py in Step 3, which writes directly into
-template_context where this module's extractor reads. The two paths are
-independent and write the same value computed from the same donor cap.
 """
 
 from __future__ import annotations
@@ -60,7 +57,8 @@ from pcileechfwgenerator.log_config import get_logger
 from pcileechfwgenerator.string_utils import log_warning_safe, safe_format
 from pcileechfwgenerator.utils.validators import get_bar_size_validator
 
-from .fifo_donor_patcher import DonorIDs, _coerce_int
+from .cfg_dsn_patcher import clone_dsn_for_donor
+from .fifo_donor_patcher import DonorIDs, _coerce_int, donor_ids_from_template_context
 from .requester_qualification import startup_qualification_guard_tcl
 
 logger = get_logger(__name__)
@@ -185,7 +183,7 @@ class DonorPCIeIPConfig:
 
     Every field is optional. A ``None`` value means "the donor profile did not
     expose this; leave the Xilinx IP default in place." That keeps the override
-    safe when the donor profile is partial (e.g. an older capture without DSN).
+    safe when the donor profile is partial (e.g. an older capture without ARI).
 
     Field labels (A4, A5, ...) match the coverage list in the module docstring.
     """
@@ -209,6 +207,13 @@ class DonorPCIeIPConfig:
     msix_pba_bir: Optional[int] = None  # 0..5
     msix_pba_offset: Optional[int] = None
 
+    # A9: MSI capability shape. None leaves the board default (MSI on, 64-bit,
+    # 1 vector). The MMC encoding is 0..5 for 1..32 vectors. Reserved 6 and 7
+    # are refused, never approximated.
+    msi_enabled: Optional[bool] = None
+    msi_64bit: Optional[bool] = None
+    msi_multiple_message_capable: Optional[int] = None
+
     # C3 — Capability enables. There is no AER enable: the hard AER is always
     # off (see HARD_AER_DISABLED_LINE).
     ari_forwarding_supported: Optional[bool] = None
@@ -221,8 +226,9 @@ class DonorPCIeIPConfig:
     cpl_timeout_disable_supported: Optional[bool] = None
     extended_tag_supported: Optional[bool] = None
 
-    # C2 — Device Serial Number (64-bit; emitted as two 32-bit halves into the IP)
-    dsn_value: Optional[int] = None
+    # C2: hard DSN capability state from dsn_policy. Only False is emitted.
+    # True leaves the board default (on). The value itself goes to cfg_dsn.
+    dsn_enabled: Optional[bool] = None
 
     # A5 — served BAR aperture, presented as config-space BAR0 (the only window
     # the PCILeech controller services). Setting bar_aperture_size enables the
@@ -251,6 +257,19 @@ _OVERRIDE_FILENAME = "pcileech_donor_ip_overrides.tcl"
 # a core that ignores the write cannot bring the loop back.
 HARD_AER_DISABLED_LINE = "CONFIG.AER_Enabled false"
 
+# Emitted when the donor has no DSN and no extended caps to serve (dsn_policy).
+# pcie_7x forces EXT_PCI_CFG_Space=false and EXT_PCI_CFG_Space_Addr=3FF
+# whenever DSN_Enabled is false (Vivado 2026.1 probe). The board contract pins
+# both, so the override amends the contract, or VERIFY would fail on the change
+# the override itself made.
+HARD_DSN_DISABLED_LINE = "CONFIG.DSN_Enabled false"
+HARD_DSN_DISABLED_CONTRACT_TCL = (
+    "if {[info exists board_pcie_contract]} {\n"
+    "    dict set board_pcie_contract CONFIG.EXT_PCI_CFG_Space false\n"
+    "    dict set board_pcie_contract CONFIG.EXT_PCI_CFG_Space_Addr 3FF\n"
+    "}\n"
+)
+
 
 def generate_pcie_ip_override_tcl(
     donor: DonorIDs,
@@ -266,11 +285,12 @@ def generate_pcie_ip_override_tcl(
     Tcl error instead of building with stock Xilinx values. Optional ``extra``
     contributes additional ``CONFIG.<key> <value>`` lines for fields the
     donor profile exposed (class code, MPS, MSI-X, LinkCap, ARI,
-    cpl-timeout, DSN — see ``DonorPCIeIPConfig``). ``CONFIG.AER_Enabled false``
+    cpl-timeout, hard DSN off, see ``DonorPCIeIPConfig``). ``CONFIG.AER_Enabled false``
     is always written after them (see ``HARD_AER_DISABLED_LINE``).
 
-    Identity, ``CONFIG.Bar*``, ``CONFIG.MSIx_*``, ``CONFIG.Cpl_Timeout_*`` and
-    ``CONFIG.AER_Enabled`` are mandatory: a setter failure raises, and after
+    Identity, ``CONFIG.Bar*``, ``CONFIG.MSIx_*``, the MSI shape keys,
+    ``CONFIG.Cpl_Timeout_*``, ``CONFIG.AER_Enabled`` and ``CONFIG.DSN_Enabled``
+    are mandatory: a setter failure raises, and after
     every write their effective values are read back with ``get_property`` so
     an ignored or later-reverted value also raises. Other fields only warn when the core
     does not expose them.
@@ -283,7 +303,7 @@ def generate_pcie_ip_override_tcl(
     # The 7-series PCIe core stores these ID fields as bare hexadecimal strings
     # (the stock .xci holds "10EE"/"0666", and Vivado 2026.1 rejects a 0x
     # prefix: "Entered invalid Hexadecimal value 0x1E4B"). Emit bare uppercase
-    # hex, matching the GUI and the other hex fields (Class_Code_*, DSN_*).
+    # hex, matching the GUI and the other hex fields (Class_Code_*).
     #
     # Identity-critical fields: if any of these fail to apply, the IP would
     # regenerate with the stock Xilinx identity (10EE:0666). That is the
@@ -309,6 +329,9 @@ def generate_pcie_ip_override_tcl(
     ]
     extra_lines = _format_extra_config_lines(extra) if extra is not None else []
     extra_lines.append(HARD_AER_DISABLED_LINE)
+    contract_amend = (
+        HARD_DSN_DISABLED_CONTRACT_TCL if HARD_DSN_DISABLED_LINE in extra_lines else ""
+    )
 
     # Apply each property individually under catch rather than one atomic
     # set_property -dict: the CONFIG.* names a core exposes vary by IP version
@@ -380,7 +403,7 @@ def generate_pcie_ip_override_tcl(
         "# failure and the post-build reporter escalates it. There are two\n"
         "# distinct failure modes, each with its own defense:\n"
         "#  1. Name absent: a renamed/removed param (LINK_CAP_MAX_LINK_SPEED,\n"
-        "#     DSN_HEX1/2 on some pcie_7x versions) -> [Vivado 12-4371] 'cannot\n"
+        "#     on some pcie_7x versions) -> [Vivado 12-4371] 'cannot\n"
         "#     find parameter'. list_property omits it, so the preflight below\n"
         "#     skips it before set_property ever runs.\n"
         "#  2. Name present but read-only / not-configurable (e.g.\n"
@@ -459,6 +482,7 @@ def generate_pcie_ip_override_tcl(
         "on [join $_pcileech_mismatch {; }] — refusing to build firmware with "
         'stock Xilinx IDs or layout"\n'
         "}\n"
+        f"{contract_amend}"
         f"generate_target -force all [get_ips {ip_name}]\n"
     )
 
@@ -556,16 +580,58 @@ def msix_ip_unrepresentable(
     return pcie_7x_unrepresentable(table_size, table_offset, pba_offset)
 
 
+# Multiple_Message_Capable token for each MMC encoding (Message Control bits
+# 3:1). Only 1_vector and 32_vectors were confirmed against Vivado 2026.1. The
+# others follow the same spelling.
+_MSI_MMC_TOKENS = (
+    "1_vector",
+    "2_vectors",
+    "4_vectors",
+    "8_vectors",
+    "16_vectors",
+    "32_vectors",
+)
+_MSI_KEYS = frozenset(
+    {"CONFIG.MSI_Enabled", "CONFIG.MSI_64b", "CONFIG.Multiple_Message_Capable"}
+)
+
+
+def _format_msi_lines(extra: "DonorPCIeIPConfig") -> "list[str]":
+    """Emit the donor MSI shape. A donor without MSI gets MSI_Enabled false.
+
+    MSI_Vec_Mask and Legacy_Interrupt are not emitted: Vivado 2026.1 accepts
+    the write and then reads back the stock value.
+    """
+    if extra.msi_enabled is None:
+        return []
+    if not extra.msi_enabled:
+        return ["CONFIG.MSI_Enabled false"]
+    out = ["CONFIG.MSI_Enabled true"]
+    if extra.msi_64bit is not None:
+        out.append(f"CONFIG.MSI_64b {_tcl_bool(extra.msi_64bit)}")
+    mmc = extra.msi_multiple_message_capable
+    if mmc is not None:
+        if not 0 <= mmc < len(_MSI_MMC_TOKENS):
+            raise ValueError(
+                f"MSI Multiple Message Capable encoding {mmc} is reserved "
+                "(valid 0..5 for 1..32 vectors)"
+            )
+        out.append(f"CONFIG.Multiple_Message_Capable {_MSI_MMC_TOKENS[mmc]}")
+    return out
+
+
 def _is_mandatory_key(key: str) -> bool:
     return (
         key in _IDENTITY_KEYS
         or key.startswith("CONFIG.Bar")
         or key.startswith("CONFIG.MSIx_")
+        or key in _MSI_KEYS
         # Emitted only when the donor reports a representable policy, so a
         # rejected or ignored write is a fidelity failure, not a version skew.
         or key.startswith("CONFIG.Cpl_Timeout_")
         or key == "CONFIG.Extended_Tag_Field"
         or key == "CONFIG.AER_Enabled"
+        or key == "CONFIG.DSN_Enabled"
     )
 
 
@@ -874,6 +940,8 @@ def _format_extra_config_lines(extra: "DonorPCIeIPConfig") -> list[str]:
             out.append(f"CONFIG.MSIx_PBA_BIR {pba_bir}")
             out.append(f"CONFIG.MSIx_PBA_Offset {fields['CONFIG.MSIx_PBA_Offset']}")
 
+    out.extend(_format_msi_lines(extra))
+
     if extra.ari_forwarding_supported is not None:
         out.append(
             f"CONFIG.ARI_Forwarding_Supported {_tcl_bool(extra.ari_forwarding_supported)}"
@@ -893,13 +961,8 @@ def _format_extra_config_lines(extra: "DonorPCIeIPConfig") -> list[str]:
             f"CONFIG.Extended_Tag_Field {_tcl_bool(extra.extended_tag_supported)}"
         )
 
-    if extra.dsn_value is not None:
-        if not (0 <= extra.dsn_value <= 0xFFFFFFFFFFFFFFFF):
-            raise ValueError(f"dsn_value 0x{extra.dsn_value:X} does not fit in 64 bits")
-        lower = extra.dsn_value & 0xFFFFFFFF
-        upper = (extra.dsn_value >> 32) & 0xFFFFFFFF
-        out.append(f"CONFIG.DSN_HEX1 {lower:08X}")
-        out.append(f"CONFIG.DSN_HEX2 {upper:08X}")
+    if extra.dsn_enabled is False:
+        out.append(HARD_DSN_DISABLED_LINE)
 
     return out
 
@@ -1094,6 +1157,11 @@ def donor_pcie_ip_config_from_result(result: dict) -> "DonorPCIeIPConfig":
     link_speed = _coerce_int(template_context.get("pcie_max_link_speed"))
     link_width = _coerce_int(template_context.get("pcie_max_link_width"))
     ari_forwarding_supported = _coerce_bool(device_config.get("ari_capable"))
+    msi_enabled = _coerce_bool(device_config.get("msi_supported"))
+    msi_64bit = msi_mmc = None
+    if msi_enabled:
+        msi_64bit = _coerce_bool(device_config.get("msi_64bit_capable"))
+        msi_mmc = _coerce_int(device_config.get("msi_multiple_message_capable"))
 
     cpl_ranges = device_config.get("cpl_timeout_ranges")
     if not isinstance(cpl_ranges, str) or not cpl_ranges:
@@ -1102,7 +1170,12 @@ def donor_pcie_ip_config_from_result(result: dict) -> "DonorPCIeIPConfig":
     # them here would silently retain an unrelated IP default.
     cpl_disable = _coerce_bool(device_config.get("cpl_timeout_disable_sup"))
 
-    dsn_value = _coerce_int(template_context.get("device_serial_number_int"))
+    donor_ids = donor_ids_from_template_context(template_context)
+    dsn_enabled = (
+        clone_dsn_for_donor(template_context, donor_ids).enabled
+        if donor_ids is not None
+        else None
+    )
 
     (
         bar_aperture_size,
@@ -1174,13 +1247,16 @@ def donor_pcie_ip_config_from_result(result: dict) -> "DonorPCIeIPConfig":
         msix_table_offset=msix_table_offset,
         msix_pba_bir=msix_pba_bir,
         msix_pba_offset=msix_pba_offset,
+        msi_enabled=msi_enabled,
+        msi_64bit=msi_64bit,
+        msi_multiple_message_capable=msi_mmc,
         ari_forwarding_supported=ari_forwarding_supported,
         cpl_timeout_ranges=cpl_ranges,
         cpl_timeout_disable_supported=cpl_disable,
         extended_tag_supported=_coerce_bool(
             template_context.get("pcie_extended_tag_supported")
         ),
-        dsn_value=dsn_value,
+        dsn_enabled=dsn_enabled,
         bar_aperture_size=bar_aperture_size,
         bar_is_memory=bar_is_memory,
         bar_is_64bit=bar_is_64bit,
