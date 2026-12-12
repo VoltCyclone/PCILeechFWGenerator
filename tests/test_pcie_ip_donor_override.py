@@ -274,6 +274,12 @@ class TestBuildWiringIpOverride:
         )
 
         (src_dir / "pcileech_fifo.sv").write_text(ENIGMAX1_FIFO)
+        (src_dir / "pcileech_pcie_cfg_a7.sv").write_text(
+            (
+                project_root
+                / "lib/voltcyclone-fpga/EnigmaX1/src/pcileech_pcie_cfg_a7.sv"
+            ).read_text()
+        )
         (tmp_path / "vivado_generate_project.tcl").write_text(_FAKE_GENERATE_PROJECT)
 
         builder = self._make_builder(tmp_path)
@@ -327,8 +333,11 @@ class TestBuildWiringIpOverride:
         # C1: a donor with AER still gets the hard AER off (self-loop at 0x10C).
         assert "CONFIG.AER_Enabled false" in override_text
         assert "CONFIG.AER_Enabled true" not in override_text
-        assert "CONFIG.DSN_HEX1 01001B21" in override_text  # C2
-        assert "CONFIG.DSN_HEX2 DEADBEEF" in override_text
+        # C2: the donor DSN keeps the hard DSN on and lands in cfg_dsn.
+        assert "DSN_HEX" not in override_text
+        assert "CONFIG.DSN_Enabled" not in override_text
+        cfg_text = (src_dir / "pcileech_pcie_cfg_a7.sv").read_text()
+        assert "rw[127:64]  <= 64'hDEADBEEF01001B21;" in cfg_text
         assert "CONFIG.ARI_Forwarding_Supported true" in override_text  # C3
         # D2: the spelling Vivado 2026.1 accepts (it rejects "Range_ABCD").
         assert "CONFIG.Cpl_Timeout_Range Ranges_A,_B,_C_&_D" in override_text

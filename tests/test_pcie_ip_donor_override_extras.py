@@ -209,7 +209,7 @@ class TestDonorPCIeIPConfigDataclass:
         assert cfg.ari_forwarding_supported is None
         assert cfg.cpl_timeout_ranges is None
         assert cfg.cpl_timeout_disable_supported is None
-        assert cfg.dsn_value is None
+        assert cfg.dsn_enabled is None
 
     def test_is_frozen(self):
         cfg = DonorPCIeIPConfig()
@@ -266,7 +266,7 @@ class TestExtraEmissionMechanism:
     def test_identity_failure_aborts_but_optional_failure_only_warns(self):
         # A failed identity set_property must abort (error) so the build never
         # ships stock Xilinx IDs; optional/version-variant params only warn.
-        extra = DonorPCIeIPConfig(class_code=0x020000, dsn_value=0)
+        extra = DonorPCIeIPConfig(class_code=0x020000, link_width=1)
         tcl = generate_pcie_ip_override_tcl(_intel_donor(), extra=extra)
         # The five identity fields collect into the fatal list; optional ones
         # into the warn list, and only the fatal list raises a Tcl error.
@@ -282,7 +282,7 @@ class TestExtraEmissionMechanism:
 
     def test_preflights_each_key_against_the_ip_property_list(self):
         # The hard pcie_7x core exposes neither LINK_CAP_MAX_LINK_SPEED/WIDTH
-        # nor DSN_HEX1/2. Setting a name the core doesn't define makes Vivado
+        # on some versions. Setting a name the core doesn't define makes Vivado
         # log ERROR [Vivado 12-4371/12-1342], which the post-build reporter
         # then escalates even though the catch keeps it non-fatal. The override
         # must skip a property the IP doesn't list rather than attempt it.
@@ -292,7 +292,6 @@ class TestExtraEmissionMechanism:
             bar_is_memory=True,
             link_speed=3,
             link_width=1,
-            dsn_value=0x0102030405060708,
         )
         tcl = generate_pcie_ip_override_tcl(_intel_donor(), extra=extra)
         # The IP's own property list is read once and consulted per key.
@@ -637,36 +636,42 @@ class TestCplTimeoutEmission:
 
 
 class TestDsnEmission:
-    def test_emits_both_halves(self):
-        # Intel OUI 0x001B21, extension 0x01, upper 0xDEADBEEF
-        dsn = (0xDEADBEEF << 32) | 0x01001B21
-        extra = DonorPCIeIPConfig(dsn_value=dsn)
-        tcl = generate_pcie_ip_override_tcl(_intel_donor(), extra=extra)
-        assert "CONFIG.DSN_HEX1 01001B21" in tcl
-        assert "CONFIG.DSN_HEX2 DEADBEEF" in tcl
+    """pcie_7x has no DSN value parameter. Only the hard DSN on/off is emitted."""
 
-    def test_emits_zero_dsn_safely(self):
-        # DSN of zero is unusual but legal; donor profile may report it on
-        # devices with no real OUI assignment. Both halves should be emitted
-        # as zero-padded 8-digit hex.
-        extra = DonorPCIeIPConfig(dsn_value=0)
-        tcl = generate_pcie_ip_override_tcl(_intel_donor(), extra=extra)
-        assert "CONFIG.DSN_HEX1 00000000" in tcl
-        assert "CONFIG.DSN_HEX2 00000000" in tcl
-
-    def test_raises_on_oversized_dsn(self):
-        with pytest.raises(ValueError):
-            generate_pcie_ip_override_tcl(
-                _intel_donor(),
-                extra=DonorPCIeIPConfig(dsn_value=1 << 64),
+    def test_never_emits_dsn_value_params(self):
+        for enabled in (None, True, False):
+            tcl = generate_pcie_ip_override_tcl(
+                _intel_donor(), extra=DonorPCIeIPConfig(dsn_enabled=enabled)
             )
+            assert "DSN_HEX" not in tcl
 
-    def test_none_emits_nothing(self):
-        tcl = generate_pcie_ip_override_tcl(_intel_donor(), extra=DonorPCIeIPConfig())
-        # Assert on the emitted CONFIG.* setter, not the bare name — the
-        # preflight comment mentions these parameters by name.
-        assert "CONFIG.DSN_HEX1" not in tcl
-        assert "CONFIG.DSN_HEX2" not in tcl
+    @pytest.mark.parametrize("enabled", [None, True])
+    def test_enabled_or_unknown_leaves_board_default(self, enabled):
+        tcl = generate_pcie_ip_override_tcl(
+            _intel_donor(), extra=DonorPCIeIPConfig(dsn_enabled=enabled)
+        )
+        assert "CONFIG.DSN_Enabled" not in tcl
+        assert "board_pcie_contract" not in tcl
+
+    def test_disabled_is_mandatory_and_amends_contract(self):
+        tcl = generate_pcie_ip_override_tcl(
+            _intel_donor(), extra=DonorPCIeIPConfig(dsn_enabled=False)
+        )
+        assert "        CONFIG.DSN_Enabled false\n" in tcl
+        assert "dict set _pcileech_required CONFIG.DSN_Enabled bool" in tcl
+        amend = (
+            "if {[info exists board_pcie_contract]} {\n"
+            "    dict set board_pcie_contract CONFIG.EXT_PCI_CFG_Space false\n"
+            "    dict set board_pcie_contract CONFIG.EXT_PCI_CFG_Space_Addr 3FF\n"
+            "}\n"
+        )
+        assert amend in tcl
+        # Only after the read-back passed, and before regeneration.
+        assert (
+            tcl.index("mandatory donor IP read-back mismatch")
+            < tcl.index(amend)
+            < tcl.index("generate_target -force all")
+        )
 
 
 _FAKE_GENERATE_PROJECT = textwrap.dedent("""\
@@ -766,7 +771,8 @@ class TestDonorPCIeIPConfigExtractor:
         assert cfg.ari_forwarding_supported is False
         assert cfg.cpl_timeout_ranges == "BCD"
         assert cfg.cpl_timeout_disable_supported is True
-        assert cfg.dsn_value == (0xDEADBEEF << 32) | 0x01001B21
+        # No donor IDs in this fixture, so the DSN policy is left unresolved.
+        assert cfg.dsn_enabled is None
 
     @pytest.mark.parametrize(
         "token",
@@ -814,7 +820,7 @@ class TestDonorPCIeIPConfigExtractor:
         assert cfg.class_code is None
         assert cfg.max_payload_size is None
         assert cfg.msix_enabled is None
-        assert cfg.dsn_value is None
+        assert cfg.dsn_enabled is None
 
     def test_invalid_msix_data_disables_capability(self):
         from pcileechfwgenerator.vivado_handling.pcie_ip_donor_override import (

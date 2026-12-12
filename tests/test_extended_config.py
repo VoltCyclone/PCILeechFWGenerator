@@ -9,6 +9,7 @@ from pcileechfwgenerator.device_clone.extended_config import (
     EXT_CAP_OMIT,
     USER_EXT_CAP_START,
     build_relocated_extended_config,
+    has_user_extended_caps,
 )
 from pcileechfwgenerator.pci_capability.core import CapabilityWalker, ConfigSpace
 
@@ -267,3 +268,34 @@ def test_short_aer_scrub_stays_inside_the_capability():
     out = bytes.fromhex(build_relocated_extended_config(img.hex()))
     ltr = _relocated_cap(out, 0x0018)
     assert _dword(out, ltr + 0x04) == 0x12345678
+
+
+class TestHasUserExtendedCaps:
+    def test_header_only_capture_has_none(self):
+        assert has_user_extended_caps(_header_only_hex()) is False
+
+    def test_empty_extended_space_has_none(self):
+        assert has_user_extended_caps(_build([])) is False
+
+    def test_dsn_only_has_none(self):
+        assert has_user_extended_caps(_donor_hex_with_caps([(0x0003, 0)])) is False
+
+    @pytest.mark.parametrize("cap_id", sorted(EXT_CAP_OMIT))
+    def test_dsn_plus_omitted_cap_has_none(self, cap_id):
+        hex_cs = _donor_hex_with_caps([(0x0003, 0), (cap_id, 0)])
+        assert has_user_extended_caps(hex_cs) is False
+
+    def test_relocated_cap_counts(self):
+        assert has_user_extended_caps(_i350_donor_hex()) is True
+
+    def test_matches_the_relocated_chain(self):
+        # The helper and the relocation share one plan.
+        hex_cs = _donor_hex_with_caps([(0x0003, 0), (0x0018, 0)])
+        out = ConfigSpace(build_relocated_extended_config(hex_cs))
+        relocated = [
+            c.cap_id
+            for c in CapabilityWalker(out).walk_extended_capabilities()
+            if c.offset >= USER_EXT_CAP_START
+        ]
+        assert relocated == [0x0018]
+        assert has_user_extended_caps(hex_cs) is True

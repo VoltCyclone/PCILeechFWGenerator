@@ -109,36 +109,21 @@ def _clear_runtime_state(out: bytearray, cap_id: int, start: int, length: int) -
         _clear_bits(out, start + _L1SS_CTRL1, end, _L1SS_CTRL1_ENABLE_BITS)
 
 
-def build_relocated_extended_config(config_hex: str) -> str:
-    """Return a config-space image with the extended chain relocated to 0x10C.
+def _plan_relocation(cs: ConfigSpace) -> "List[tuple] | None":
+    """Return ``(cap, length, new_offset)`` placements, or None without ext space.
 
-    Inputs of 256 bytes or fewer (no extended space) are returned unchanged.
+    Caps that no longer fit are dropped rather than overflowing the 4KB space.
     """
-    cs = ConfigSpace(config_hex)
     size = len(cs)
     limit = min(size, PCI_EXT_CONFIG_SPACE_END)
     if size <= PCI_EXT_CAP_START or limit < USER_EXT_CAP_START + 4:
-        return config_hex
-
-    donor = bytes(cs[0:size])
+        return None
     kept: List[CapabilityInfo] = [
         c
         for c in CapabilityWalker(cs).walk_extended_capabilities()
         if c.cap_id not in EXT_CAP_DROP and c.cap_id not in EXT_CAP_OMIT
     ]
-
-    out = bytearray(size)
-    out[:PCI_EXT_CAP_START] = donor[:PCI_EXT_CAP_START]
-    dsn_hdr = (
-        _DSN_CAP_ID
-        | (1 << PCI_EXT_CAP_VERSION_SHIFT)
-        | (USER_EXT_CAP_START << PCI_EXT_CAP_NEXT_PTR_SHIFT)
-    )
-    out[PCI_EXT_CAP_START : PCI_EXT_CAP_START + 4] = dsn_hdr.to_bytes(4, "little")
-
-    # Plan placements first so next-pointers are known; drop caps that no
-    # longer fit rather than overflowing the 4KB space.
-    placements = []  # (cap, length, new_offset)
+    placements = []
     cursor = USER_EXT_CAP_START
     for cap in kept:
         length = _body_length(cap, limit)
@@ -147,6 +132,38 @@ def build_relocated_extended_config(config_hex: str) -> str:
             break
         placements.append((cap, length, cursor))
         cursor += (length + 3) & ~3  # keep DWORD alignment
+    return placements
+
+
+def has_user_extended_caps(config_hex: str) -> bool:
+    """Return True if relocation would place any donor capability at 0x10C+.
+
+    Captures of 256 bytes or less have no extended space and return False.
+    The DSN (replaced by the hard IP) and the omitted capabilities do not count.
+    """
+    return bool(_plan_relocation(ConfigSpace(config_hex)))
+
+
+def build_relocated_extended_config(config_hex: str) -> str:
+    """Return a config-space image with the extended chain relocated to 0x10C.
+
+    Inputs of 256 bytes or fewer (no extended space) are returned unchanged.
+    """
+    cs = ConfigSpace(config_hex)
+    placements = _plan_relocation(cs)
+    if placements is None:
+        return config_hex
+    size = len(cs)
+
+    donor = bytes(cs[0:size])
+    out = bytearray(size)
+    out[:PCI_EXT_CAP_START] = donor[:PCI_EXT_CAP_START]
+    dsn_hdr = (
+        _DSN_CAP_ID
+        | (1 << PCI_EXT_CAP_VERSION_SHIFT)
+        | (USER_EXT_CAP_START << PCI_EXT_CAP_NEXT_PTR_SHIFT)
+    )
+    out[PCI_EXT_CAP_START : PCI_EXT_CAP_START + 4] = dsn_hdr.to_bytes(4, "little")
 
     for i, (cap, length, new_off) in enumerate(placements):
         out[new_off : new_off + length] = donor[cap.offset : cap.offset + length]

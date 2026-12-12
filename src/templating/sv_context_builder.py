@@ -334,7 +334,7 @@ class SVContextBuilder:
         - Lower 32 bits: Often IEEE OUI in bits [23:0] + extension byte
         - Upper 32 bits: Device-specific serial number
         """
-        import hashlib
+        from pcileechfwgenerator.device_clone.dsn_policy import deterministic_dsn
 
         # Gather device identifiers
         vendor_id = context.get("vendor_id_int", 0)
@@ -353,31 +353,7 @@ class SVContextBuilder:
             subsys_vendor = getattr(device_config, "subsystem_vendor_id_int", 0) or 0
             subsys_device = getattr(device_config, "subsystem_device_id_int", 0) or 0
 
-        # Create a seed string for hashing
-        seed_str = f"PCILeech_DSN_{vendor_id:04X}_{device_id:04X}_{subsys_vendor:04X}_{subsys_device:04X}"
-
-        # Use SHA-256 for good distribution
-        hash_bytes = hashlib.sha256(seed_str.encode()).digest()
-
-        # Extract upper 32 bits from hash. The lower 32 bits are
-        # structured separately below per PCIe spec; we don't reuse the
-        # raw hash bytes there.
-        dsn_upper = int.from_bytes(hash_bytes[0:4], byteorder="big")
-
-        # Structure the lower 32 bits per PCIe spec:
-        # Bits [23:0]: OUI derived from vendor ID (same derivation as
-        #             _add_vendor_oui so both paths agree).
-        # Bits [31:24]: Extension byte from hash
-        oui = self._compute_vendor_oui(vendor_id)
-        extension = hash_bytes[9] & 0xFF
-        dsn_lower_structured = (extension << 24) | (oui & 0xFFFFFF)
-
-        # Ensure non-zero (extremely unlikely with SHA-256, but be safe)
-        dsn_full = (dsn_upper << 32) | dsn_lower_structured
-        if dsn_full == 0:
-            dsn_full = 0x0001000000000001  # Fallback: minimal valid DSN
-
-        return dsn_full
+        return deterministic_dsn(vendor_id, device_id, subsys_vendor, subsys_device)
 
     def _add_dsn_semantic_fields(self, context: Dict[str, Any], dsn_value: int) -> None:
         """

@@ -415,7 +415,9 @@ def test_override_failure_is_fatal(tmp_path, monkeypatch):
 
     builder = _builder(tmp_path)
     monkeypatch.setattr(
-        fifo_donor_patcher, "donor_ids_from_template_context", lambda _ctx: object()
+        fifo_donor_patcher,
+        "donor_ids_from_template_context",
+        lambda _ctx: fifo_donor_patcher.DonorIDs(0x8086, 0x10D3, 0x8086, 0x0001, 0x03),
     )
     monkeypatch.setattr(fifo_donor_patcher, "apply_fifo_donor_patch", lambda *_a: {})
     monkeypatch.setattr(

@@ -46,6 +46,7 @@ from pcileechfwgenerator.device_clone.donor_capability_extractor import (
 )
 from pcileechfwgenerator.device_clone.extended_config import (
     build_relocated_extended_config,
+    has_user_extended_caps,
 )
 from pcileechfwgenerator.device_clone.fallback_manager import (
     FallbackManager,
@@ -1112,6 +1113,11 @@ class PCILeechContextBuilder:
             dsn = extract_dsn_value(hex_data)
             if dsn is not None:
                 context["device_serial_number_int"] = dsn
+            # Read with the DSN to pick the hard DSN policy (dsn_policy).
+            try:
+                context["donor_has_user_ext_caps"] = has_user_extended_caps(hex_data)
+            except (ValueError, IndexError):
+                pass
 
         return context
 
