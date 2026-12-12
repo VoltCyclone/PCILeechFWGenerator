@@ -7,11 +7,21 @@ from conventional-commit messages by git-cliff.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.24.10] - 2026-12-12
+
+### Features
+
+- Tell users when a newer release is out, with the upgrade command for their install ([#744](https://github.com/voltcyclone/PCILeechFWGenerator/pull/744)) (e5ffde0)
+
 ## [0.24.9] - 2026-12-11
 
 ### Bug Fixes
 
 - Requester policy follows the IP for completion-timeout gaps ([#743](https://github.com/voltcyclone/PCILeechFWGenerator/pull/743)) (d65b792)
+
+### Documentation
+
+- Release v0.24.9 *(changelog)* (71693f9)
 
 ## [0.24.8] - 2026-12-11
 
