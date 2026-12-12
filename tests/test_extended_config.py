@@ -3,7 +3,6 @@
 from typing import List, Tuple
 
 import pytest
-
 from pcileechfwgenerator.device_clone.extended_config import (
     EXT_CAP_DROP,
     EXT_CAP_OMIT,
@@ -107,7 +106,9 @@ def test_low_256_bytes_unchanged_and_length_preserved():
 def test_drops_donor_dsn():
     out = build_relocated_extended_config(_i350_donor_hex())
     assert all(
-        cap_id != 0x0003 for off, cap_id, _ in _walk_ids(out) if off >= USER_EXT_CAP_START
+        cap_id != 0x0003
+        for off, cap_id, _ in _walk_ids(out)
+        if off >= USER_EXT_CAP_START
     )
 
 
@@ -115,7 +116,9 @@ def test_zeroes_ari_next_function():
     out = build_relocated_extended_config(_i350_donor_hex())
     cs = ConfigSpace(out)
     ari = next(
-        c for c in CapabilityWalker(cs).walk_extended_capabilities() if c.cap_id == 0x000E
+        c
+        for c in CapabilityWalker(cs).walk_extended_capabilities()
+        if c.cap_id == 0x000E
     )
     cap_reg = cs.read_dword(ari.offset + 4)
     assert (cap_reg >> 8) & 0xFF == 0
@@ -236,7 +239,9 @@ def _aer_donor_with_logged_error() -> bytes:
 
 
 def test_relocated_aer_starts_with_no_logged_errors():
-    out = bytes.fromhex(build_relocated_extended_config(_aer_donor_with_logged_error().hex()))
+    out = bytes.fromhex(
+        build_relocated_extended_config(_aer_donor_with_logged_error().hex())
+    )
     aer = _relocated_cap(out, 0x0001)
     assert _dword(out, aer + 0x04) == 0  # uncorrectable status
     assert _dword(out, aer + 0x10) == 0  # correctable status
@@ -246,7 +251,9 @@ def test_relocated_aer_starts_with_no_logged_errors():
 
 
 def test_relocated_aer_keeps_masks_and_severity():
-    out = bytes.fromhex(build_relocated_extended_config(_aer_donor_with_logged_error().hex()))
+    out = bytes.fromhex(
+        build_relocated_extended_config(_aer_donor_with_logged_error().hex())
+    )
     aer = _relocated_cap(out, 0x0001)
     assert _dword(out, aer + 0x08) == 0x00400000
     assert _dword(out, aer + 0x0C) == 0x00462030
@@ -254,7 +261,9 @@ def test_relocated_aer_keeps_masks_and_severity():
 
 
 def test_relocated_l1ss_has_substates_disabled():
-    out = bytes.fromhex(build_relocated_extended_config(_aer_donor_with_logged_error().hex()))
+    out = bytes.fromhex(
+        build_relocated_extended_config(_aer_donor_with_logged_error().hex())
+    )
     l1ss = _relocated_cap(out, 0x001E)
     assert _dword(out, l1ss + 0x04) == 0x0028281F  # capabilities kept
     assert _dword(out, l1ss + 0x08) == 0x40640000  # enables cleared, timing kept

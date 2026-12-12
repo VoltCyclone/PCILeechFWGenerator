@@ -5,7 +5,6 @@ import re
 from pathlib import Path
 
 import pytest
-
 from pcileechfwgenerator.device_clone.dsn_policy import (
     deterministic_dsn,
     resolve_clone_dsn,
@@ -168,6 +167,7 @@ class TestBuildHook:
 
     def _run(self, tmp_path, extra_ctx, *, stage_cfg=True):
         from pcileechfwgenerator.build import FirmwareBuilder
+
         from tests.test_fifo_donor_patcher import ENIGMAX1_FIFO  # noqa: PLC0415
 
         src_dir = tmp_path / "src"
@@ -232,6 +232,7 @@ class TestBuildHook:
 
     def test_unpatchable_cfg_raises(self, tmp_path):
         from pcileechfwgenerator.build import FirmwareBuilder
+
         from tests.test_fifo_donor_patcher import ENIGMAX1_FIFO  # noqa: PLC0415
 
         src_dir = tmp_path / "src"
