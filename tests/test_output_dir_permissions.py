@@ -113,7 +113,7 @@ def test_own_read_only_folder_gets_chmod_not_chown(tmp_path, monkeypatch, logged
     _fail(SimpleNamespace(datastore=str(tmp_path / "capture")))
 
     (message,) = logged
-    assert f"chmod u+w {output}" in message
+    assert f"chmod u+wx {output}" in message
     assert "chown" not in message
     # Owned by the test user, so no root hint and no sudo re-run advice.
     assert "owned by root" not in message
@@ -150,6 +150,22 @@ def test_other_mkdir_errors_propagate(tmp_path, monkeypatch, logged):
     with pytest.raises(OSError, match="No space"):
         pcileech.ensure_output_directory(SimpleNamespace(datastore=str(tmp_path)))
     assert logged == []
+
+
+def test_explicit_output_at_the_default_path_gets_no_chown(
+    tmp_path, monkeypatch, logged
+):
+    capture = _capture(tmp_path / "capture")
+    output = capture / "output"
+    output.mkdir()
+    monkeypatch.setattr(pcileech.os, "access", lambda path, mode: False)
+    _owned_by_root(monkeypatch, output)
+
+    _fail(SimpleNamespace(output=str(output), datastore=str(capture)))
+
+    (message,) = logged
+    assert "chown" not in message
+    assert "run this build with sudo" in message
 
 
 @pytest.mark.parametrize("explicit_output", ["outside", "inside", None])
@@ -199,7 +215,7 @@ def test_paths_stay_local_and_are_shell_quoted(tmp_path, monkeypatch, logged, na
 
     error = _fail(SimpleNamespace(datastore=str(capture)))
 
-    assert f"chmod u+w {shlex.quote(str(capture))}" in logged[0]
+    assert f"chmod u+wx {shlex.quote(str(capture))}" in logged[0]
     assert str(tmp_path) not in error
     assert "Lab" not in error and "Project" not in error
 

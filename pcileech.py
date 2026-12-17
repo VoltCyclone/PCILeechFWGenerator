@@ -673,11 +673,14 @@ def raise_unwritable_output(
             is_capture = (datastore / "device_context.json").is_file()
         except OSError:
             is_capture = False
+        explicit_output = getattr(args, "output", None) or getattr(
+            args, "build_dir", None
+        )
         if owner is not None and owner == euid:
-            fixes.append(f"make it writable: chmod u+w {quoted}")
+            fixes.append(f"make it writable: chmod u+wx {quoted}")
         elif is_capture and blocker == datastore:
             fixes.append(f"take ownership: sudo chown $(id -u):$(id -g) {quoted}")
-        elif is_capture and blocker == output_dir == datastore / "output":
+        elif is_capture and blocker == output_dir and not explicit_output:
             fixes.append(f"take ownership: sudo chown -R $(id -u):$(id -g) {quoted}")
         if note:
             fixes.append("run this build with sudo, the same way as the earlier run")
