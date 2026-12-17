@@ -664,16 +664,18 @@ def raise_unwritable_output(
     else:
         problem = f"Cannot create the build output directory {output_dir}: {blocker}"
     quoted = shlex.quote(str(blocker))
-    note, fixes = "", []
+    # A fresh directory the user owns always works and touches nothing else.
+    note, fixes = "", ["write the build somewhere you own with --output <directory>"]
     if read_only:
         reason = "is on a read-only file system"
     else:
         reason = "is not writable by the current user"
         if owner == 0 and euid not in (None, 0):
             note = " (owned by root, probably from an earlier sudo run)"
-        # Advise a chown only for the capture folder itself, so output/ can
-        # be created, or its default output/, which holds only this tool's
-        # artifacts. --output may name a shared folder: never chown that.
+        # Never suggest a sudo rerun (it would write into the root-owned tree)
+        # or a recursive chown (output/ may be shared or hold mounts). The
+        # capture folder itself may be reclaimed, non-recursively, so the
+        # default output/ can be created; an explicit --output never asks.
         datastore = Path(getattr(args, "datastore", "pcileech_datastore"))
         datastore = datastore.expanduser().resolve()
         try:
@@ -685,18 +687,8 @@ def raise_unwritable_output(
         )
         if owner is not None and owner == euid:
             fixes.append(f"make it writable: chmod u+rwx {quoted}")
-        elif is_capture and blocker == datastore:
+        elif is_capture and blocker == datastore and not explicit_output:
             fixes.append(f"take ownership: sudo chown $(id -u):$(id -g) {quoted}")
-        elif (
-            is_capture
-            and blocker == output_dir
-            and not explicit_output
-            and not (datastore / "output").is_symlink()
-        ):
-            fixes.append(f"take ownership: sudo chown -R $(id -u):$(id -g) {quoted}")
-        if note:
-            fixes.append("run this build with sudo, the same way as the earlier run")
-    fixes.append("write the build somewhere you own with --output <directory>")
     steps = "\n".join(f"  - {fix}" for fix in fixes)
     log_error_safe(
         get_logger(__name__),

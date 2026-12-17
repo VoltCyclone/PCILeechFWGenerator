@@ -77,10 +77,12 @@ def test_root_owned_capture_names_folder_and_fixes(tmp_path, monkeypatch, logged
         f"Cannot create the build output directory {capture / 'output'}: "
         f"{capture} is not writable by the current user {_ROOT_NOTE}. "
     )
-    # Only the capture folder itself, so output/ can be created.
-    assert f"sudo chown $(id -u):$(id -g) {capture}\n" in message
-    assert "run this build with sudo" in message
-    assert "--output <directory>" in message
+    fixes = message.split("Fix it with one of:\n")[1].splitlines()
+    # --output first; then only the capture folder itself, non-recursively.
+    assert fixes == [
+        "  - write the build somewhere you own with --output <directory>",
+        f"  - take ownership: sudo chown $(id -u):$(id -g) {capture}",
+    ]
     assert (
         scrub_message(error)
         == error
@@ -91,7 +93,7 @@ def test_root_owned_capture_names_folder_and_fixes(tmp_path, monkeypatch, logged
     )
 
 
-def test_root_owned_default_output_is_reclaimed(tmp_path, monkeypatch, logged):
+def test_root_owned_default_output_gets_no_chown(tmp_path, monkeypatch, logged):
     output = _capture(tmp_path / "capture") / "output"
     output.mkdir()
     monkeypatch.setattr(pcileech.os, "access", lambda path, mode: False)
@@ -101,8 +103,10 @@ def test_root_owned_default_output_is_reclaimed(tmp_path, monkeypatch, logged):
 
     (message,) = logged
     assert f"The build output directory {output} is not writable" in message
-    # The default output/ holds only this tool's artifacts: recursive is safe.
-    assert f"sudo chown -R $(id -u):$(id -g) {output}" in message
+    # output/ may be shared or hold mounts: never a (recursive) chown of it.
+    assert "chown" not in message
+    assert "sudo" not in message.split("Fix it")[1]
+    assert message.endswith("--output <directory>")
 
 
 def test_own_read_only_folder_gets_chmod_not_chown(tmp_path, monkeypatch, logged):
@@ -117,7 +121,6 @@ def test_own_read_only_folder_gets_chmod_not_chown(tmp_path, monkeypatch, logged
     assert "chown" not in message
     # Owned by the test user, so no root hint and no sudo re-run advice.
     assert "owned by root" not in message
-    assert "run this build with sudo" not in message
 
 
 def test_read_only_mount_only_suggests_another_output(tmp_path, monkeypatch, logged):
@@ -165,7 +168,17 @@ def test_explicit_output_at_the_default_path_gets_no_chown(
 
     (message,) = logged
     assert "chown" not in message
-    assert "run this build with sudo" in message
+
+
+def test_explicit_output_never_asks_to_chown_the_capture(tmp_path, monkeypatch, logged):
+    capture = _capture(tmp_path / "capture")
+    _deny_mkdir(monkeypatch, capture / "fw")
+    _owned_by_root(monkeypatch, capture)
+
+    _fail(SimpleNamespace(output=str(capture / "fw"), datastore=str(capture)))
+
+    (message,) = logged
+    assert "chown" not in message
 
 
 @pytest.mark.parametrize("explicit_output", ["outside", "inside", None])
@@ -193,7 +206,6 @@ def test_no_chown_outside_a_capture(tmp_path, monkeypatch, logged, explicit_outp
 
     (message,) = logged
     assert "sudo chown" not in message
-    assert "run this build with sudo" in message
     assert "--output <directory>" in message
 
 
