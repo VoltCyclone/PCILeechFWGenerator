@@ -27,7 +27,13 @@ _WSL_MARKERS: tuple[Path, ...] = (
 def _is_wsl() -> bool:
     if "microsoft" in platform.release().lower() or os.environ.get("WSL_DISTRO_NAME"):
         return True
-    return any(marker.exists() for marker in _WSL_MARKERS)
+    for marker in _WSL_MARKERS:
+        try:
+            if marker.exists():
+                return True
+        except OSError:  # unreadable on a hardened host: not evidence of WSL
+            continue
+    return False
 
 
 def host_platform() -> str:

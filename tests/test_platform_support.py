@@ -63,6 +63,29 @@ def test_wsl_with_a_custom_kernel(monkeypatch, tmp_path):
     assert platform_support.host_platform() == "WSL"
 
 
+def test_unreadable_wsl_marker_is_not_wsl(monkeypatch, tmp_path):
+    """A hardened Linux host must still pass the gate."""
+
+    class Unreadable(type(tmp_path)):
+        def exists(self, *args, **kwargs):
+            raise PermissionError(13, "Permission denied", str(self))
+
+    found = tmp_path / "WSLInterop"
+    found.touch()
+    as_host(monkeypatch, "Linux", "6.8.0-45-generic")
+    monkeypatch.setattr(
+        platform_support, "_WSL_MARKERS", (Unreadable("/proc/sys/x/WSLInterop"),)
+    )
+    assert platform_support.host_platform() == "Linux"
+    assert platform_support.unsupported_platform_message("capture") is None
+    monkeypatch.setattr(
+        platform_support,
+        "_WSL_MARKERS",
+        (Unreadable("/proc/sys/x/WSLInterop"), found),
+    )
+    assert platform_support.host_platform() == "WSL"
+
+
 def test_wsl_from_the_environment(monkeypatch):
     as_host(monkeypatch, "Linux", "6.6.72-custom")
     monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
