@@ -628,6 +628,7 @@ def unwritable_output_error(output_dir: Path, args: argparse.Namespace) -> Excep
     from pcileechfwgenerator.exceptions import ConfigurationError
 
     # The nearest folder that exists is the one refusing the write.
+    output_dir = output_dir.resolve()
     blocker, owner = output_dir, None
     while True:
         try:
@@ -640,27 +641,38 @@ def unwritable_output_error(output_dir: Path, args: argparse.Namespace) -> Excep
     euid = os.geteuid() if hasattr(os, "geteuid") else None
     by_root = owner == 0 and euid not in (None, 0)
 
+    # Paths are quoted so the telemetry scrubber removes them whole, spaces
+    # and all.
     if blocker == output_dir:
-        problem = f"The build output directory {output_dir} is not writable"
+        problem = f'The build output directory "{output_dir}" is not writable'
     else:
         problem = (
-            f"Cannot create the build output directory {output_dir}: "
-            f"{blocker} is not writable"
+            f'Cannot create the build output directory "{output_dir}": '
+            f'"{blocker}" is not writable'
         )
     problem += " by the current user"
     if by_root:
         problem += " (it is owned by root, probably from an earlier sudo run)"
 
-    # Offer a recursive chown only inside the datastore/capture or the home
-    # directory, never for a system folder such as /opt that --output named.
+    # Offer a recursive chown only for folders known to belong to this build:
+    # the donor capture (or a folder inside it), or the output folder itself
+    # when it is inside the home directory. Never a shared or system folder.
     datastore = Path(getattr(args, "datastore", "pcileech_datastore"))
-    roots = [datastore.expanduser().resolve()]
+    datastore = datastore.expanduser().resolve()
     try:
-        roots.append(Path.home().resolve())
+        in_capture = (datastore / "device_context.json").is_file() and (
+            blocker == datastore or datastore in blocker.parents
+        )
+    except OSError:
+        in_capture = False
+    try:
+        own_output = blocker == output_dir and Path.home().resolve() in (
+            output_dir.parents
+        )
     except (RuntimeError, KeyError, OSError):
-        pass
+        own_output = False
     fixes = []
-    if blocker == roots[0] or any(root in blocker.parents for root in roots):
+    if in_capture or own_output:
         fixes.append(
             "take ownership: sudo chown -R $(id -u):$(id -g) "
             + shlex.quote(str(blocker))
@@ -1510,7 +1522,8 @@ def run_host_collect(args):
     datastore.mkdir(parents=True, exist_ok=True)
 
     # Ensure output directory exists with proper permissions for container access
-    ensure_output_directory(args)
+    output_dir = build_output_directory(args)
+    output_dir.mkdir(parents=True, exist_ok=True)
 
     # Get MMIO learning flags
     enable_mmio_learning = not getattr(args, "no_mmio_learning", False)

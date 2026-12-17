@@ -6,10 +6,10 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-
-import pcileech
 from pcileechfwgenerator.exceptions import ConfigurationError
 from pcileechfwgenerator.telemetry import scrub_message
+
+import pcileech
 from tests.snapshot_helpers import offline_fixture
 
 _real_mkdir = Path.mkdir
@@ -36,6 +36,12 @@ def _owned_by_root(monkeypatch, target, euid=1000):
     monkeypatch.setattr(pcileech.os, "geteuid", lambda: euid, raising=False)
 
 
+def _capture(path):
+    path.mkdir(parents=True)
+    (path / "device_context.json").write_text("{}")
+    return path
+
+
 @pytest.fixture(autouse=True)
 def _home(tmp_path, monkeypatch):
     home = tmp_path / "home"
@@ -45,8 +51,7 @@ def _home(tmp_path, monkeypatch):
 
 
 def test_root_owned_capture_names_folder_and_fixes(tmp_path, monkeypatch):
-    capture = tmp_path / "capture"
-    capture.mkdir()
+    capture = _capture(tmp_path / "capture")
     _deny_mkdir(monkeypatch, capture / "output")
     _owned_by_root(monkeypatch, capture)
 
@@ -55,8 +60,8 @@ def test_root_owned_capture_names_folder_and_fixes(tmp_path, monkeypatch):
 
     message = str(raised.value)
     assert raised.value.__cause__ is None
-    assert str(capture / "output") in message
-    assert f"{capture} is not writable by the current user" in message
+    assert f'"{capture / "output"}"' in message
+    assert f'"{capture}" is not writable by the current user' in message
     assert "owned by root, probably from an earlier sudo run" in message
     assert f"sudo chown -R $(id -u):$(id -g) {capture}" in message
     assert "run this build with sudo" in message
@@ -64,8 +69,8 @@ def test_root_owned_capture_names_folder_and_fixes(tmp_path, monkeypatch):
 
 
 def test_existing_unwritable_output_is_refused(tmp_path, monkeypatch):
-    output = tmp_path / "capture" / "output"
-    output.mkdir(parents=True)
+    output = _capture(tmp_path / "capture") / "output"
+    output.mkdir()
     monkeypatch.setattr(pcileech.os, "access", lambda path, mode: False)
 
     with pytest.raises(ConfigurationError) as raised:
@@ -74,7 +79,7 @@ def test_existing_unwritable_output_is_refused(tmp_path, monkeypatch):
         )
 
     message = str(raised.value)
-    assert f"The build output directory {output} is not writable" in message
+    assert f'The build output directory "{output}" is not writable' in message
     # Owned by the test user, so no root hint and no sudo re-run advice.
     assert "owned by root" not in message
     assert "run this build with sudo" not in message
@@ -99,8 +104,7 @@ def test_no_recursive_chown_for_a_folder_outside_datastore_and_home(
 
 
 def test_running_as_root_gets_no_sudo_hint(tmp_path, monkeypatch):
-    capture = tmp_path / "capture"
-    capture.mkdir()
+    capture = _capture(tmp_path / "capture")
     _deny_mkdir(monkeypatch, capture / "output")
     _owned_by_root(monkeypatch, capture, euid=0)
 
@@ -110,15 +114,40 @@ def test_running_as_root_gets_no_sudo_hint(tmp_path, monkeypatch):
     assert "owned by root" not in str(raised.value)
 
 
-def test_quotes_paths_with_spaces(tmp_path, monkeypatch):
-    capture = tmp_path / "my capture"
-    capture.mkdir()
+def test_paths_with_spaces_are_quoted_and_scrubbed(tmp_path, monkeypatch):
+    capture = _capture(tmp_path / "Private Project")
     _deny_mkdir(monkeypatch, capture / "output")
 
     with pytest.raises(ConfigurationError) as raised:
         pcileech.ensure_output_directory(SimpleNamespace(datastore=str(capture)))
 
-    assert f"sudo chown -R $(id -u):$(id -g) '{capture}'" in str(raised.value)
+    message = str(raised.value)
+    assert f"sudo chown -R $(id -u):$(id -g) '{capture}'" in message
+    scrubbed = scrub_message(message)
+    assert "Private" not in scrubbed and "Project" not in scrubbed
+
+
+def test_no_recursive_chown_for_a_datastore_without_a_capture(tmp_path, monkeypatch):
+    shared = tmp_path / "srv"
+    shared.mkdir()
+    _deny_mkdir(monkeypatch, shared / "output")
+
+    with pytest.raises(ConfigurationError) as raised:
+        pcileech.ensure_output_directory(SimpleNamespace(datastore=str(shared)))
+
+    assert "sudo chown" not in str(raised.value)
+
+
+def test_explicit_output_in_home_can_be_reclaimed(tmp_path, monkeypatch, _home):
+    output = _home / "fw"
+    output.mkdir()
+    monkeypatch.setattr(pcileech.os, "access", lambda path, mode: False)
+    args = SimpleNamespace(output=str(output), datastore=str(tmp_path / "ds"))
+
+    with pytest.raises(ConfigurationError) as raised:
+        pcileech.ensure_output_directory(args)
+
+    assert f"sudo chown -R $(id -u):$(id -g) {output}" in str(raised.value)
 
 
 def test_offline_build_reports_actionable_error(tmp_path, monkeypatch):
