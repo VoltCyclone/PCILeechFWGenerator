@@ -7,6 +7,7 @@ dependency checking and installation.
 """
 
 import argparse
+import errno
 import importlib
 import logging
 import os
@@ -606,8 +607,10 @@ def ensure_output_directory(args: argparse.Namespace) -> Path:
     output_dir = build_output_directory(args)
     try:
         output_dir.mkdir(parents=True, exist_ok=True)
-    except PermissionError:
-        raise_unwritable_output(output_dir, args)
+    except OSError as error:
+        if error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+            raise
+        raise_unwritable_output(output_dir, args, error.errno == errno.EROFS)
     require_writable_output(output_dir, args)
     return output_dir
 
@@ -618,7 +621,9 @@ def require_writable_output(output_dir: Path, args: argparse.Namespace) -> None:
         raise_unwritable_output(output_dir, args)
 
 
-def raise_unwritable_output(output_dir: Path, args: argparse.Namespace) -> NoReturn:
+def raise_unwritable_output(
+    output_dir: Path, args: argparse.Namespace, read_only: bool = False
+) -> NoReturn:
     """Log which directory blocks the build and how to fix it, then raise.
 
     The usual cause is an earlier ``sudo`` run that left the capture or its
@@ -641,52 +646,56 @@ def raise_unwritable_output(output_dir: Path, args: argparse.Namespace) -> NoRet
             if blocker == blocker.parent:
                 break
             blocker = blocker.parent
+    try:
+        read_only = read_only or bool(os.statvfs(blocker).f_flag & os.ST_RDONLY)
+    except (OSError, AttributeError):
+        pass
     euid = os.geteuid() if hasattr(os, "geteuid") else None
-    by_root = owner == 0 and euid not in (None, 0)
-    root_note = ""
-    if by_root:
-        root_note = " (owned by root, probably from an earlier sudo run)"
 
     if blocker == output_dir:
-        problem = f"The build output directory {output_dir} is not writable"
+        problem = f"The build output directory {output_dir}"
     else:
-        problem = (
-            f"Cannot create the build output directory {output_dir}: "
-            f"{blocker} is not writable"
-        )
-
-    # Ownership advice only covers the donor capture this build reads from:
-    # the capture folder itself (not its contents) so output/ can be created,
-    # or the output folder inside it, which holds only this tool's artifacts.
-    datastore = Path(getattr(args, "datastore", "pcileech_datastore"))
-    datastore = datastore.expanduser().resolve()
-    try:
-        is_capture = (datastore / "device_context.json").is_file()
-    except OSError:
-        is_capture = False
-    fixes = []
-    if is_capture and (blocker == datastore or datastore in blocker.parents):
-        recursive = "-R " if blocker == output_dir != datastore else ""
-        fixes.append(
-            f"take ownership: sudo chown {recursive}$(id -u):$(id -g) "
-            + shlex.quote(str(blocker))
-        )
-    if by_root:
-        fixes.append("run this build with sudo, the same way as the earlier run")
+        problem = f"Cannot create the build output directory {output_dir}: {blocker}"
+    quoted = shlex.quote(str(blocker))
+    note, fixes = "", []
+    if read_only:
+        reason = "is on a read-only file system"
+    else:
+        reason = "is not writable by the current user"
+        if owner == 0 and euid not in (None, 0):
+            note = " (owned by root, probably from an earlier sudo run)"
+        # Advise a chown only for the capture folder itself, so output/ can
+        # be created, or its default output/, which holds only this tool's
+        # artifacts. --output may name a shared folder: never chown that.
+        datastore = Path(getattr(args, "datastore", "pcileech_datastore"))
+        datastore = datastore.expanduser().resolve()
+        try:
+            is_capture = (datastore / "device_context.json").is_file()
+        except OSError:
+            is_capture = False
+        if owner is not None and owner == euid:
+            fixes.append(f"make it writable: chmod u+w {quoted}")
+        elif is_capture and blocker == datastore:
+            fixes.append(f"take ownership: sudo chown $(id -u):$(id -g) {quoted}")
+        elif is_capture and blocker == output_dir == datastore / "output":
+            fixes.append(f"take ownership: sudo chown -R $(id -u):$(id -g) {quoted}")
+        if note:
+            fixes.append("run this build with sudo, the same way as the earlier run")
     fixes.append("write the build somewhere you own with --output <directory>")
     steps = "\n".join(f"  - {fix}" for fix in fixes)
     log_error_safe(
         get_logger(__name__),
-        "{problem} by the current user{note}. Fix it with one of:\n{steps}",
+        "{problem} {reason}{note}. Fix it with one of:\n{steps}",
         prefix="BUILD",
         problem=problem,
-        note=root_note,
+        reason=reason,
+        note=note,
         steps=steps,
     )
+    # "user <word>" would be scrubbed as a user name in telemetry.
+    summary = "is on a read-only file system" if read_only else "is not writable by you"
     raise ConfigurationError(
-        # "user <word>" would be scrubbed as a user name in telemetry.
-        f"The build output directory is not writable by you{root_note}; "
-        "see the fix above"
+        f"The build output directory {summary}{note}; see the fix above"
     ) from None
 
 

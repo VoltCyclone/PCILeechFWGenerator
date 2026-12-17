@@ -81,13 +81,31 @@ def test_root_owned_capture_names_folder_and_fixes(tmp_path, monkeypatch, logged
     assert f"sudo chown $(id -u):$(id -g) {capture}\n" in message
     assert "run this build with sudo" in message
     assert "--output <directory>" in message
-    assert scrub_message(error) == error == (
-        f"The build output directory is not writable by you {_ROOT_NOTE}; "
-        "see the fix above"
+    assert (
+        scrub_message(error)
+        == error
+        == (
+            f"The build output directory is not writable by you {_ROOT_NOTE}; "
+            "see the fix above"
+        )
     )
 
 
-def test_existing_unwritable_output_in_capture(tmp_path, monkeypatch, logged):
+def test_root_owned_default_output_is_reclaimed(tmp_path, monkeypatch, logged):
+    output = _capture(tmp_path / "capture") / "output"
+    output.mkdir()
+    monkeypatch.setattr(pcileech.os, "access", lambda path, mode: False)
+    _owned_by_root(monkeypatch, output)
+
+    _fail(SimpleNamespace(datastore=str(tmp_path / "capture")))
+
+    (message,) = logged
+    assert f"The build output directory {output} is not writable" in message
+    # The default output/ holds only this tool's artifacts: recursive is safe.
+    assert f"sudo chown -R $(id -u):$(id -g) {output}" in message
+
+
+def test_own_read_only_folder_gets_chmod_not_chown(tmp_path, monkeypatch, logged):
     output = _capture(tmp_path / "capture") / "output"
     output.mkdir()
     monkeypatch.setattr(pcileech.os, "access", lambda path, mode: False)
@@ -95,25 +113,60 @@ def test_existing_unwritable_output_in_capture(tmp_path, monkeypatch, logged):
     _fail(SimpleNamespace(datastore=str(tmp_path / "capture")))
 
     (message,) = logged
-    assert f"The build output directory {output} is not writable" in message
+    assert f"chmod u+w {output}" in message
+    assert "chown" not in message
     # Owned by the test user, so no root hint and no sudo re-run advice.
     assert "owned by root" not in message
     assert "run this build with sudo" not in message
-    # The output folder holds only this tool's artifacts: recursive is safe.
-    assert f"sudo chown -R $(id -u):$(id -g) {output}" in message
 
 
-@pytest.mark.parametrize("explicit_output", [True, False])
+def test_read_only_mount_only_suggests_another_output(tmp_path, monkeypatch, logged):
+    capture = _capture(tmp_path / "capture")
+
+    def mkdir(self, *args, **kwargs):
+        raise OSError(pcileech.errno.EROFS, "Read-only file system", str(self))
+
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    _owned_by_root(monkeypatch, capture)
+
+    error = _fail(SimpleNamespace(datastore=str(capture)))
+
+    (message,) = logged
+    assert f"{capture} is on a read-only file system. Fix it" in message
+    assert "chown" not in message and "chmod" not in message
+    assert "sudo" not in message
+    assert "--output <directory>" in message
+    assert error == (
+        "The build output directory is on a read-only file system; " "see the fix above"
+    )
+
+
+def test_other_mkdir_errors_propagate(tmp_path, monkeypatch, logged):
+    def mkdir(self, *args, **kwargs):
+        raise OSError(pcileech.errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+
+    with pytest.raises(OSError, match="No space"):
+        pcileech.ensure_output_directory(SimpleNamespace(datastore=str(tmp_path)))
+    assert logged == []
+
+
+@pytest.mark.parametrize("explicit_output", ["outside", "inside", None])
 def test_no_chown_outside_a_capture(tmp_path, monkeypatch, logged, explicit_output):
-    # An explicit --output in a shared folder, and a --datastore that holds
-    # no capture: neither is known to belong to this build.
+    # An explicit --output (even one inside the capture), and a --datastore
+    # that holds no capture: none is known to belong only to this build.
     shared = tmp_path / "shared"
+    if explicit_output == "inside":
+        capture = _capture(tmp_path / "capture")
+        shared = capture / "shared"
     shared.mkdir()
     if explicit_output:
         output = shared / "fw"
-        args = SimpleNamespace(
-            output=str(output), datastore=str(_capture(tmp_path / "capture"))
-        )
+        capture = tmp_path / "capture"
+        if not capture.exists():
+            _capture(capture)
+        args = SimpleNamespace(output=str(output), datastore=str(capture))
     else:
         output = shared / "output"
         args = SimpleNamespace(datastore=str(shared))
@@ -146,7 +199,7 @@ def test_paths_stay_local_and_are_shell_quoted(tmp_path, monkeypatch, logged, na
 
     error = _fail(SimpleNamespace(datastore=str(capture)))
 
-    assert f"sudo chown $(id -u):$(id -g) {shlex.quote(str(capture))}" in logged[0]
+    assert f"chmod u+w {shlex.quote(str(capture))}" in logged[0]
     assert str(tmp_path) not in error
     assert "Lab" not in error and "Project" not in error
 
