@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Iterable
 
@@ -355,10 +356,17 @@ def _publish_failure_reason(stderr: str, returncode: int) -> str:
 
 
 def bitstream_candidates(root: Path) -> tuple[Path, ...]:
-    """Every ``output/*.bit`` entry, counted as PORTABLE_PUBLISH_RESULT does."""
+    """Every ``output/*.bit`` entry, counted as PORTABLE_PUBLISH_RESULT does.
+
+    Raises:
+        OSError: ``output/`` cannot be listed. glob() would hide that and
+            report no images.
+    """
     published = root / "output"
     if not published.is_dir():
         return ()
+    with os.scandir(published):
+        pass
     return tuple(sorted(published.glob("*.bit")))
 
 

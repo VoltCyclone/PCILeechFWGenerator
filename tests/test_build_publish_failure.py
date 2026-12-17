@@ -3,6 +3,7 @@
 import io
 import json
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +13,7 @@ from pcileechfwgenerator.exceptions import (
     BuildPublishError,
     VivadoIntegrationError,
 )
+from pcileechfwgenerator.vivado_handling import build_evidence
 from pcileechfwgenerator.vivado_handling import pcileech_build_integration as pbi
 from pcileechfwgenerator.vivado_handling import vivado_error_reporter, vivado_runner
 from pcileechfwgenerator.vivado_handling.build_evidence import (
@@ -503,6 +505,27 @@ def test_unreadable_bitstream_is_not_reported_missing(tmp_path, monkeypatch, cap
         "inspected: Permission denied"
     )
     assert str(image) in caplog.text and "permissions" in caplog.text
+
+
+def test_unlistable_output_directory_is_not_reported_missing(tmp_path, monkeypatch):
+    script = _project(tmp_path)
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    _refuse_publish(monkeypatch)
+    real_scandir = build_evidence.os.scandir
+
+    def scandir(path):
+        if Path(path) == tmp_path / "output":
+            raise PermissionError(13, "Permission denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr(build_evidence.os, "scandir", scandir)
+
+    with pytest.raises(BitstreamOutputError) as caught:
+        runner.run()
+
+    assert caught.value.problem == "unreadable"
+    assert caught.value.bitstreams == ()
+    assert "cannot be inspected: Permission denied" in str(caught.value)
 
 
 def test_bitstream_vanishing_during_the_check_is_reported_missing(

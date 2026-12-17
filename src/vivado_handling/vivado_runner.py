@@ -316,7 +316,11 @@ class VivadoRunner:
         Post-build verification enforces the same rule and still runs after
         this; this check only replaces its generic refusal with the reason.
         """
-        images = bitstream_candidates(build_dir)
+        published = build_dir / "output"
+        try:
+            images = bitstream_candidates(build_dir)
+        except OSError as exc:
+            raise self._unreadable_bitstream_error(published, exc, ()) from None
         image_stat = None
         if len(images) == 1:
             try:
@@ -325,26 +329,9 @@ class VivadoRunner:
                 # Moved or deleted since the listing: report it as missing.
                 images = ()
             except OSError as exc:
-                log_error_safe(
-                    self.logger,
-                    "Cannot inspect the bitstream at {path}: {error}. Check "
-                    "its permissions and the disk, then rebuild.",
-                    prefix=self.prefix,
-                    path=str(images[0]),
-                    error=str(exc),
-                )
-                raise BitstreamOutputError(
-                    safe_format(
-                        "Vivado exited with status 0 but the bitstream in "
-                        "output/ cannot be inspected: {reason}",
-                        reason=exc.strerror or type(exc).__name__,
-                    ),
-                    problem="unreadable",
-                    bitstreams=images,
-                ) from None
+                raise self._unreadable_bitstream_error(images[0], exc, images) from None
         if image_stat and stat.S_ISREG(image_stat.st_mode) and image_stat.st_size:
             return
-        published = build_dir / "output"
         if not images:
             raise self._missing_bitstream_error(result, manifest, build_dir)
         if len(images) > 1:
@@ -389,6 +376,28 @@ class VivadoRunner:
             "Vivado exited with status 0 but the bitstream in output/ is empty "
             "or not a regular file",
             problem="empty",
+            bitstreams=images,
+        )
+
+    def _unreadable_bitstream_error(
+        self, path: Path, exc: OSError, images: tuple
+    ) -> BitstreamOutputError:
+        """Say the image or its folder cannot be read, rather than missing."""
+        log_error_safe(
+            self.logger,
+            "Cannot inspect {path}: {error}. Check its permissions and the "
+            "disk, then rebuild.",
+            prefix=self.prefix,
+            path=str(path),
+            error=str(exc),
+        )
+        return BitstreamOutputError(
+            safe_format(
+                "Vivado exited with status 0 but the bitstream in output/ "
+                "cannot be inspected: {reason}",
+                reason=exc.strerror or type(exc).__name__,
+            ),
+            problem="unreadable",
             bitstreams=images,
         )
 
