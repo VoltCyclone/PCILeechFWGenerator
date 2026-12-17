@@ -7,6 +7,7 @@ dependency checking and installation.
 """
 
 import argparse
+import errno
 import importlib
 import logging
 import os
@@ -17,6 +18,7 @@ import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import NoReturn
 
 project_root = Path(__file__).resolve().parent
 
@@ -598,6 +600,110 @@ def build_output_directory(args: argparse.Namespace) -> Path:
         Path(getattr(args, "datastore", "pcileech_datastore")).expanduser().resolve()
         / "output"
     )
+
+
+def ensure_output_directory(
+    args: argparse.Namespace, check_access: bool = True
+) -> Path:
+    """Create the artifact directory, or explain how to make it writable.
+
+    ``check_access=False`` skips the host write check for a container stage,
+    whose writer may be a remapped UID the host user is not.
+    """
+    output_dir = build_output_directory(args)
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        if error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+            raise
+        raise_unwritable_output(output_dir, args, error.errno == errno.EROFS)
+    if check_access:
+        require_writable_output(output_dir, args)
+    return output_dir
+
+
+def require_writable_output(output_dir: Path, args: argparse.Namespace) -> None:
+    """Fail before a stage starts writing into a directory it cannot write."""
+    if not os.access(output_dir, os.R_OK | os.W_OK | os.X_OK):
+        raise_unwritable_output(output_dir, args)
+
+
+def raise_unwritable_output(
+    output_dir: Path, args: argparse.Namespace, read_only: bool = False
+) -> NoReturn:
+    """Log which directory blocks the build and how to fix it, then raise.
+
+    The usual cause is an earlier ``sudo`` run that left the capture or its
+    output owned by root, so a later non-root (offline) build cannot write.
+    The log names the paths; the raised error does not, so telemetry stays
+    path-free whatever characters the user's folder names contain.
+    """
+    import shlex
+
+    from pcileechfwgenerator.exceptions import ConfigurationError
+
+    # The nearest folder that exists is the one refusing the write.
+    output_dir = output_dir.resolve()
+    blocker, owner = output_dir, None
+    while True:
+        try:
+            owner = blocker.stat().st_uid
+            break
+        except OSError:
+            if blocker == blocker.parent:
+                break
+            blocker = blocker.parent
+    try:
+        read_only = read_only or bool(os.statvfs(blocker).f_flag & os.ST_RDONLY)
+    except (OSError, AttributeError):
+        pass
+    euid = os.geteuid() if hasattr(os, "geteuid") else None
+
+    if blocker == output_dir:
+        problem = f"The build output directory {output_dir}"
+    else:
+        problem = f"Cannot create the build output directory {output_dir}: {blocker}"
+    quoted = shlex.quote(str(blocker))
+    # A fresh directory the user owns always works and touches nothing else.
+    note, fixes = "", ["write the build somewhere you own with --output <directory>"]
+    if read_only:
+        reason = "is on a read-only file system"
+    else:
+        reason = "is not writable by the current user"
+        if owner == 0 and euid not in (None, 0):
+            note = " (owned by root, probably from an earlier sudo run)"
+        # Never suggest a sudo rerun (it would write into the root-owned tree)
+        # or a recursive chown (output/ may be shared or hold mounts). The
+        # capture folder itself may be reclaimed, non-recursively, so the
+        # default output/ can be created; an explicit --output never asks.
+        datastore = Path(getattr(args, "datastore", "pcileech_datastore"))
+        datastore = datastore.expanduser().resolve()
+        try:
+            is_capture = (datastore / "device_context.json").is_file()
+        except OSError:
+            is_capture = False
+        explicit_output = getattr(args, "output", None) or getattr(
+            args, "build_dir", None
+        )
+        if owner is not None and owner == euid:
+            fixes.append(f"make it writable: chmod u+rwx {quoted}")
+        elif is_capture and blocker == datastore and not explicit_output:
+            fixes.append(f"take ownership: sudo chown $(id -u):$(id -g) {quoted}")
+    steps = "\n".join(f"  - {fix}" for fix in fixes)
+    log_error_safe(
+        get_logger(__name__),
+        "{problem} {reason}{note}. Fix it with one of:\n{steps}",
+        prefix="BUILD",
+        problem=problem,
+        reason=reason,
+        note=note,
+        steps=steps,
+    )
+    # "user <word>" would be scrubbed as a user name in telemetry.
+    summary = "is on a read-only file system" if read_only else "is not writable by you"
+    raise ConfigurationError(
+        f"The build output directory {summary}{note}; see the fix above"
+    ) from None
 
 
 def create_parser():
@@ -1548,8 +1654,7 @@ def run_container_templating(args):
 
     logger = get_logger(__name__)
     datastore = Path(getattr(args, "datastore", "pcileech_datastore")).resolve()
-    output_dir = build_output_directory(args)
-    output_dir.mkdir(parents=True, exist_ok=True)
+    output_dir = ensure_output_directory(args, check_access=False)
 
     # Determine execution mode
     mode = getattr(args, "container_mode", "auto")
@@ -1870,8 +1975,7 @@ def run_local_templating(args):
         return 1
 
     datastore = Path(getattr(args, "datastore", "pcileech_datastore")).resolve()
-    output_dir = build_output_directory(args)
-    output_dir.mkdir(parents=True, exist_ok=True)
+    output_dir = ensure_output_directory(args)
 
     # Local Stage 2 renders from the Stage 1 capture in the datastore and does
     # not re-read the device (review F-07). Only an explicit --profile request
@@ -1971,6 +2075,7 @@ def run_host_vivado(args):
             prefix="VIVADO",
         )
         return 1
+    require_writable_output(output_dir, args)
     try:
         from pcileechfwgenerator import telemetry
 
