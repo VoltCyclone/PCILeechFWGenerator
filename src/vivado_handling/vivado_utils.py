@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import os
 import platform
+import re
 import shutil
 import subprocess
 import time
@@ -255,6 +256,11 @@ def get_vivado_search_paths() -> List[str]:
     return paths
 
 
+_VERSION_BANNER = re.compile(
+    r"^[ \t]*vivado[ \t]+v([0-9]+(?:\.[0-9]+)+)\b", re.IGNORECASE | re.MULTILINE
+)
+
+
 def get_vivado_version(vivado_exec: str, cwd: Optional[Union[str, Path]] = None) -> str:
     """Call *vivado -version* with a 5‑second timeout to parse the version.
 
@@ -272,11 +278,12 @@ def get_vivado_version(vivado_exec: str, cwd: Optional[Union[str, Path]] = None)
             check=False,
         )
         if res.returncode == 0:
-            for line in res.stdout.splitlines():
-                if "vivado" in line.lower() and "v" in line:
-                    for tok in line.split():
-                        if tok.startswith("v") and "." in tok:
-                            return tok.lstrip("v")
+            # Only Vivado's own banner counts; a wrapper's "... v1.0" line
+            # must not pass for the tool version. Two different banners are
+            # ambiguous, so leave the version unknown.
+            versions = set(_VERSION_BANNER.findall(res.stdout))
+            if len(versions) == 1:
+                return versions.pop()
     except (subprocess.SubprocessError, FileNotFoundError, PermissionError):
         pass
     return "unknown"
