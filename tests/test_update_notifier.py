@@ -410,7 +410,7 @@ def main_notices(write_cache, monkeypatch):
     write_cache()
     monkeypatch.setattr(pcileech, "_configure_telemetry", Mock())
     monkeypatch.setattr(pcileech, "setup_logging", Mock())
-    monkeypatch.setattr(pcileech.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(pcileech, "unsupported_platform_message", lambda command: None)
     monkeypatch.setattr(pcileech, "check_sudo", lambda: True)
     monkeypatch.setattr(pcileech, "check_vfio_requirements", lambda: True)
     monkeypatch.setattr(checker, "_get_upgrade_command", lambda: "upgrade-command")

@@ -3,9 +3,13 @@
 
 import ctypes
 import errno
-import fcntl
 import logging
 import os
+
+try:
+    import fcntl
+except ImportError:  # Windows. VFIO is Linux-only; the CLI refuses to run there.
+    fcntl = None  # type: ignore[assignment]
 
 from pcileechfwgenerator.string_utils import safe_format
 

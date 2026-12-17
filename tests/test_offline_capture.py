@@ -332,6 +332,7 @@ def test_import_preserves_capture_identity_and_source_and_refuses_overwrite(tmp_
 def test_capture_cli_validate_import_and_offline_build_skip_host_checks(
     tmp_path, monkeypatch
 ):
+    import platform
     import sys
     from unittest.mock import Mock
 
@@ -350,7 +351,10 @@ def test_capture_cli_validate_import_and_offline_build_skip_host_checks(
         monkeypatch.setattr(
             pcileech, name, Mock(side_effect=AssertionError("hardware path"))
         )
-    monkeypatch.setattr(pcileech.platform, "system", lambda: "Darwin")
+    # Offline use still needs the collecting Linux host (see the host binding),
+    # so run as on that host: Linux, but without root or VFIO.
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr(platform, "release", lambda: "6.8.0-45-generic")
     monkeypatch.setattr(
         sys, "argv", ["pcileech", "capture", "validate", "--input", str(source)]
     )

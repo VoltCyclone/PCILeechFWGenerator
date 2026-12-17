@@ -244,7 +244,14 @@ def _read_learning(
             raise SnapshotError("register learning file is not a regular file")
         if info.st_size > MAX_LEARNING_FILE_BYTES:
             raise SnapshotError("register learning file is too large")
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        # Windows has neither flag. Without O_NOFOLLOW the lstat above can be
+        # raced, so refuse; a FIFO can't exist there, so O_NONBLOCK can go.
+        nofollow = getattr(os, "O_NOFOLLOW", None)
+        if nofollow is None:
+            raise SnapshotError(
+                "register learning file cannot be opened safely on this platform"
+            )
+        fd = os.open(path, os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0))
         with os.fdopen(fd, "rb") as stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode):

@@ -42,8 +42,8 @@ elif platform.system().lower() == "darwin":
         Path("/usr/local/Xilinx/Vivado"),
         Path.home() / "Xilinx" / "Vivado",
     ]
-else:
-    raise RuntimeError("Vivado utilities are only supported on Linux.")
+# Elsewhere (Windows) there are no default bases. Don't raise here: this module
+# is imported with the package, and the CLI's platform gate gives the error.
 
 
 TOOLS_ROOT = Path("/tools/Xilinx")  # pattern: /tools/Xilinx/<version>/Vivado

@@ -7,18 +7,18 @@ dependency checking and installation.
 """
 
 import argparse
+import codecs
 import errno
 import importlib
 import logging
 import os
-import platform
 import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import NoReturn
+from typing import NoReturn, Optional
 
 project_root = Path(__file__).resolve().parent
 
@@ -370,6 +370,9 @@ try:
         log_warning_safe,
         safe_format,
     )
+    from pcileechfwgenerator.utils.platform_support import (
+        unsupported_platform_message,
+    )
     from pcileechfwgenerator.utils.validation_constants import KNOWN_DEVICE_TYPES
 except (ImportError, ModuleNotFoundError) as e:
     print(
@@ -706,11 +709,63 @@ def raise_unwritable_output(
     ) from None
 
 
+# Console-script aliases. Windows launchers are pcileech-build.exe and so on.
+_ALIAS_COMMANDS = {
+    "pcileech-build": "build",
+    "pcileech-tui": "tui",
+    "pcileech-generate": "build",  # generate is just an alias for build
+}
+
+
+def _alias_command(argv0: str) -> Optional[str]:
+    """Return the command a console-script alias implies, if any."""
+    name = Path(argv0).name.lower()
+    if name.endswith(".exe"):
+        name = name[: -len(".exe")]
+    return _ALIAS_COMMANDS.get(name)
+
+
+def _argv_with_alias(
+    parser: argparse.ArgumentParser, argv0: str, argv: list[str]
+) -> list[str]:
+    """Put a console-script alias's subcommand where argparse expects it.
+
+    ``pcileech-build --bdf ...`` becomes ``build --bdf ...``, after any
+    top-level flags, unless a subcommand is already there.
+    """
+    command = _alias_command(argv0)
+    if command is None:
+        return argv
+    root_options = {opt for action in parser._actions for opt in action.option_strings}
+    subcommands = next(
+        action.choices
+        for action in parser._actions
+        if isinstance(action, argparse._SubParsersAction)
+    )
+    index = next(
+        (i for i, arg in enumerate(argv) if arg not in root_options), len(argv)
+    )
+    if index < len(argv) and argv[index] in subcommands:
+        return argv
+    return [*argv[:index], command, *argv[index:]]
+
+
+def _tolerate_unencodable_output() -> None:
+    """Replace characters a legacy code page can't encode instead of crashing.
+
+    Redirected Windows output uses cp1252 or similar, which has no log
+    separator or emoji. UTF-8 streams are left exactly as they are.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if not codecs.lookup(stream.encoding).name.startswith("utf"):
+                stream.reconfigure(errors="replace")
+        except (AttributeError, LookupError, TypeError, ValueError):
+            pass
+
+
 def create_parser():
     """Create the main argument parser with subcommands."""
-    # Determine script name for auto-command detection
-    script_name = Path(sys.argv[0]).name
-
     parser = argparse.ArgumentParser(
         prog="pcileech",
         description="PCILeech Firmware Generator - Unified Entry Point",
@@ -763,15 +818,6 @@ Environment Variables:
     )
     _add_error_reporting_flags(parser, default=False)
     _add_version_check_flag(parser, default=False)
-
-    # Auto-detect command from script name for console scripts
-    auto_command = None
-    if script_name == "pcileech-build":
-        auto_command = "build"
-    elif script_name == "pcileech-tui":
-        auto_command = "tui"
-    elif script_name == "pcileech-generate":
-        auto_command = "build"  # generate is just an alias for build
 
     # Create subparsers for different modes
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
@@ -1024,10 +1070,6 @@ Environment Variables:
     )
     donor_parser.add_argument("--validate", help="Validate an existing donor info file")
 
-    # Set auto-detected command as default
-    if auto_command and not any(arg in sys.argv for arg in subparsers.choices):
-        parser.set_defaults(command=auto_command)
-
     # Accept these flags at any command level without overriding a parent flag.
     for subparser in [
         *subparsers.choices.values(),
@@ -1113,14 +1155,23 @@ def main():
     # import a single function out of this module without triggering top-level
     # statements (e.g. ``importlib.util.spec_from_file_location``) still work.
     _bootstrap_pcileechfwgenerator()
+    _tolerate_unencodable_output()
 
     # Parse args early to check for skip flag
     parser = create_parser()
-    args = parser.parse_args()
+    args = parser.parse_args(_argv_with_alias(parser, sys.argv[0], sys.argv[1:]))
     _configure_telemetry(args)
     if getattr(args, "no_mmio_exercise", False):
         # Read by the host-collection observer, in-process or in children.
         os.environ["PCILEECH_MMIO_EXERCISE"] = "0"
+
+    # Before the requirements check, so nobody installs packages for a
+    # command that can't run here.
+    refusal = unsupported_platform_message(args.command)
+    if refusal is not None:
+        setup_logging(level=logging.ERROR if args.quiet else logging.INFO)
+        log_error_safe(get_logger(__name__), "{reason}", prefix="MAIN", reason=refusal)
+        return 1
 
     # Skip requirements check if requested
     offline_request = bool(getattr(args, "from_capture", None)) or (
@@ -1162,47 +1213,30 @@ def main():
 
     logger = get_logger(__name__)
 
-    # Detect OS for platform-specific checks
-    is_linux = platform.system().lower() == "linux"
-
-    # Handle console script auto-command detection
+    # No command, and no console-script alias to imply one
     if not args.command:
-        script_name = Path(sys.argv[0]).name
-        if script_name == "pcileech-build":
-            args.command = "build"
-        elif script_name == "pcileech-tui":
-            args.command = "tui"
-        elif script_name == "pcileech-generate":
-            args.command = "build"
-        else:
-            # No command specified, show help
-            parser.print_help()
-            return 1
-        _configure_telemetry(args)
+        parser.print_help()
+        return 1
 
     cached_update = _startup_update_notice(args)
 
-    # Check sudo requirements for hardware operations (Linux only)
+    # Check sudo requirements for hardware operations (the gate above already
+    # refused these commands off Linux)
     needs_hardware = (args.command in ["build", "check"] and not offline_request) or (
         args.command == "capture" and args.capture_action == "collect"
     )
-    if needs_hardware:
-        if not is_linux:
-            log_error_safe(logger, "This command requires Linux.", prefix="MAIN")
-            return 1
-        if not check_sudo():
-            log_error_safe(
-                logger,
-                "Root privileges required for hardware operations.",
-                prefix="MAIN",
-            )
-            return 1
+    if needs_hardware and not check_sudo():
+        log_error_safe(
+            logger,
+            "Root privileges required for hardware operations.",
+            prefix="MAIN",
+        )
+        return 1
 
-    # Check VFIO requirements for build operations (Linux only)
+    # Check VFIO requirements for build operations
     if (
         args.command == "build"
         and not offline_request
-        and is_linux
         and not check_vfio_requirements()
     ):
         log_error_safe(
@@ -2120,20 +2154,11 @@ def handle_tui(args):
         )
 
         # Import TUI components
-        import platform
-
         from pcileechfwgenerator.tui.main import PCILeechTUI
 
-        # Check OS compatibility first - PCILeech only supports Linux
-        current_os = platform.system()
-        is_compatible = current_os.lower() == "linux"
-
-        if not is_compatible:
-            log_error_safe(
-                logger,
-                f"OS compatibility error: PCILeech requires Linux (current: {current_os})",
-                prefix="TUI",
-            )
+        refusal = unsupported_platform_message("tui")
+        if refusal is not None:
+            log_error_safe(logger, "{reason}", prefix="TUI", reason=refusal)
             return 1
 
         # Check sudo/root access (same as CLI mode)
