@@ -600,6 +600,78 @@ def build_output_directory(args: argparse.Namespace) -> Path:
     )
 
 
+def ensure_output_directory(args: argparse.Namespace) -> Path:
+    """Create the artifact directory, or explain how to make it writable."""
+    output_dir = build_output_directory(args)
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+    except PermissionError:
+        raise unwritable_output_error(output_dir, args) from None
+    require_writable_output(output_dir, args)
+    return output_dir
+
+
+def require_writable_output(output_dir: Path, args: argparse.Namespace) -> None:
+    """Fail before a stage starts writing into a directory it cannot write."""
+    if not os.access(output_dir, os.W_OK | os.X_OK):
+        raise unwritable_output_error(output_dir, args)
+
+
+def unwritable_output_error(output_dir: Path, args: argparse.Namespace) -> Exception:
+    """Name the directory that blocks the build and how to fix it.
+
+    The usual cause is an earlier ``sudo`` run that left the datastore or its
+    output owned by root, so a later non-root (offline) build cannot write.
+    """
+    import shlex
+
+    from pcileechfwgenerator.exceptions import ConfigurationError
+
+    # The nearest folder that exists is the one refusing the write.
+    blocker, owner = output_dir, None
+    while True:
+        try:
+            owner = blocker.stat().st_uid
+            break
+        except OSError:
+            if blocker == blocker.parent:
+                break
+            blocker = blocker.parent
+    euid = os.geteuid() if hasattr(os, "geteuid") else None
+    by_root = owner == 0 and euid not in (None, 0)
+
+    if blocker == output_dir:
+        problem = f"The build output directory {output_dir} is not writable"
+    else:
+        problem = (
+            f"Cannot create the build output directory {output_dir}: "
+            f"{blocker} is not writable"
+        )
+    problem += " by the current user"
+    if by_root:
+        problem += " (it is owned by root, probably from an earlier sudo run)"
+
+    # Offer a recursive chown only inside the datastore/capture or the home
+    # directory, never for a system folder such as /opt that --output named.
+    datastore = Path(getattr(args, "datastore", "pcileech_datastore"))
+    roots = [datastore.expanduser().resolve()]
+    try:
+        roots.append(Path.home().resolve())
+    except (RuntimeError, KeyError, OSError):
+        pass
+    fixes = []
+    if blocker == roots[0] or any(root in blocker.parents for root in roots):
+        fixes.append(
+            "take ownership: sudo chown -R $(id -u):$(id -g) "
+            + shlex.quote(str(blocker))
+        )
+    if by_root:
+        fixes.append("run this build with sudo, the same way as the earlier run")
+    fixes.append("write the build somewhere you own with --output <directory>")
+    steps = "\n".join(f"  - {fix}" for fix in fixes)
+    return ConfigurationError(f"{problem}. Fix it with one of:\n{steps}")
+
+
 def create_parser():
     """Create the main argument parser with subcommands."""
     # Determine script name for auto-command detection
@@ -1438,8 +1510,7 @@ def run_host_collect(args):
     datastore.mkdir(parents=True, exist_ok=True)
 
     # Ensure output directory exists with proper permissions for container access
-    output_dir = build_output_directory(args)
-    output_dir.mkdir(parents=True, exist_ok=True)
+    ensure_output_directory(args)
 
     # Get MMIO learning flags
     enable_mmio_learning = not getattr(args, "no_mmio_learning", False)
@@ -1548,8 +1619,7 @@ def run_container_templating(args):
 
     logger = get_logger(__name__)
     datastore = Path(getattr(args, "datastore", "pcileech_datastore")).resolve()
-    output_dir = build_output_directory(args)
-    output_dir.mkdir(parents=True, exist_ok=True)
+    output_dir = ensure_output_directory(args)
 
     # Determine execution mode
     mode = getattr(args, "container_mode", "auto")
@@ -1870,8 +1940,7 @@ def run_local_templating(args):
         return 1
 
     datastore = Path(getattr(args, "datastore", "pcileech_datastore")).resolve()
-    output_dir = build_output_directory(args)
-    output_dir.mkdir(parents=True, exist_ok=True)
+    output_dir = ensure_output_directory(args)
 
     # Local Stage 2 renders from the Stage 1 capture in the datastore and does
     # not re-read the device (review F-07). Only an explicit --profile request
@@ -1971,6 +2040,7 @@ def run_host_vivado(args):
             prefix="VIVADO",
         )
         return 1
+    require_writable_output(output_dir, args)
     try:
         from pcileechfwgenerator import telemetry
 
