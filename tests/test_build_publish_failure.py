@@ -305,14 +305,22 @@ def _refuse_publish(monkeypatch):
 
 
 def _clean_exit(tmp_path, *lines, copied=False):
-    """Return a Vivado result with exit status 0 and these batch-log lines."""
+    """Return an exit-0 result whose stdout and batch log both hold *lines*."""
     log = tmp_path / "vivado_build.log"
     log.write_text("".join(f"{line}\n" for line in lines))
     errors, warnings = vivado_error_reporter.VivadoErrorParser().parse_output(
         log.read_text()
     )
+    commands = vivado_error_reporter.COMMAND_LINE.findall(log.read_text())
     return vivado_error_reporter.VivadoRunResult(
-        0, errors, warnings, started_at_ns=0, reported_bitstream_copy=copied
+        0,
+        errors,
+        warnings,
+        started_at_ns=0,
+        reported_bitstream_copy=copied,
+        stdout_errors=errors,
+        stdout_warnings=warnings,
+        stdout_last_command=commands[-1] if commands else None,
     )
 
 
@@ -507,6 +515,70 @@ def test_missing_bitstream_ignores_another_runs_gate_in_the_shared_log(
     assert "Vivado logged no error" in str(caught.value)
 
 
+def test_missing_bitstream_reports_this_runs_step_not_the_shared_logs(
+    tmp_path, monkeypatch
+):
+    """Another run's step and errors in shared logs are not reported as ours."""
+    script = _project(tmp_path, bitstream=False)
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    other = (
+        "Command: write_bitstream\n"
+        "ERROR: [DRC 23-20] Rule violation (NSTD-1) from the other build\n"
+        "ERROR: Bitstream generation failed\n"
+    )
+    (tmp_path / "vivado_build.log").write_text(other)
+    runs = tmp_path / "vivado_project" / "pcileech_pcileech_100t484_x1.runs"
+    (runs / "impl_1").mkdir(parents=True)
+    (runs / "impl_1" / "runme.log").write_text(other)
+    shared_errors, shared_warnings = (
+        vivado_error_reporter.VivadoErrorParser().parse_output(other)
+    )
+    own_errors, _ = vivado_error_reporter.VivadoErrorParser().parse_output(
+        "ERROR: [Synth 8-439] module 'missing_core' not found\n"
+    )
+    result = vivado_error_reporter.VivadoRunResult(
+        0,
+        shared_errors,
+        shared_warnings,
+        started_at_ns=0,
+        stdout_errors=own_errors,
+        stdout_warnings=[],
+        stdout_last_command="synth_design",
+    )
+    monkeypatch.setattr(
+        vivado_error_reporter, "run_vivado_with_error_reporting", lambda *a, **k: result
+    )
+    _refuse_publish(monkeypatch)
+
+    with pytest.raises(BitstreamOutputError) as caught:
+        runner.run()
+
+    assert str(caught.value) == (
+        "Vivado exited with status 0 and no bitstream is in output/: it "
+        "stopped at synth_design after 1 error(s); first: [Synth 8-439] "
+        "module 'missing_core' not found"
+    )
+    diagnostics = caught.value.vivado_diagnostics
+    assert diagnostics.last_step == "synth_design"
+    assert [e.id for e in diagnostics.errors] == ["Synth 8-439"]
+    assert "DRC 23-20" not in diagnostics.message_ids
+
+
+def test_monitor_records_the_last_command_on_stdout():
+    """The reporter keeps the last step this process itself printed."""
+
+    class Process:
+        stdout = io.StringIO(
+            "Command: synth_design -top pcileech_top\n"
+            "Command: opt_design\n"
+            "Finished.\n"
+        )
+
+    reporter = vivado_error_reporter.VivadoErrorReporter(use_colors=False)
+    reporter.monitor_vivado_process(Process(), poll=lambda: 0)
+    assert reporter.last_command == "opt_design"
+
+
 def test_monitor_notes_the_copy_message_on_stdout():
     """Only the printed copy message counts, not Vivado's echo of the command."""
 
@@ -570,6 +642,46 @@ def test_unlistable_output_directory_is_not_reported_missing(tmp_path, monkeypat
     assert caught.value.problem == "unreadable"
     assert caught.value.bitstreams == ()
     assert "cannot be inspected: Permission denied" in str(caught.value)
+
+
+def test_bitstream_candidates_reports_a_read_error_while_listing(tmp_path, monkeypatch):
+    """A listing that fails part-way raises instead of looking empty."""
+    (tmp_path / "output").mkdir()
+    (tmp_path / "output" / "pcileech_top.bit").write_bytes(b"image")
+    real_scandir = build_evidence.os.scandir
+
+    class FailingListing:
+        def __init__(self, path):
+            self._entries = real_scandir(path)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._entries.close()
+
+        def __iter__(self):
+            raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(build_evidence.os, "scandir", FailingListing)
+    with pytest.raises(PermissionError):
+        build_evidence.bitstream_candidates(tmp_path)
+
+
+def test_bitstream_candidates_without_an_output_directory(tmp_path):
+    """Only a missing output/, or a file in its place, has no candidates."""
+    assert build_evidence.bitstream_candidates(tmp_path) == ()
+    (tmp_path / "output").write_text("not a directory")
+    assert build_evidence.bitstream_candidates(tmp_path) == ()
+    other = tmp_path / "other"
+    (other / "output").mkdir(parents=True)
+    (other / "output" / "b.bit").write_bytes(b"b")
+    (other / "output" / "a.bit").write_bytes(b"a")
+    (other / "output" / "notes.txt").write_text("x")
+    assert build_evidence.bitstream_candidates(other) == (
+        other / "output" / "a.bit",
+        other / "output" / "b.bit",
+    )
 
 
 def test_bitstream_vanishing_during_the_check_is_reported_missing(

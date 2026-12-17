@@ -32,6 +32,8 @@ logger = get_logger(__name__)
 
 # build_all.tcl prints this line after copying the bitstream into output/.
 BITSTREAM_COPIED_MARKER = "Build completed successfully!"
+# Vivado prints this before each Tcl command it runs, in stdout and the log.
+COMMAND_LINE = re.compile(r"^[ \t]*Command:[ \t]+(\w+)", re.MULTILINE)
 
 # Vivado prints the Tcl error result before its "while executing" stack.
 # The echoed source and the subsequent stack frames may contain the same text.
@@ -186,6 +188,8 @@ class VivadoRunResult:
     # the result was not built from a monitored process: use errors/warnings.
     stdout_errors: list[VivadoError] | None = None
     stdout_warnings: list[VivadoError] | None = None
+    # The last "Command:" this process printed on its own stdout.
+    stdout_last_command: str | None = None
 
 
 def _launch_error_text(exc: OSError) -> str:
@@ -613,6 +617,7 @@ class VivadoErrorReporter:
         self.output_file = output_file
         self.logger = logger
         self.bitstream_copied = False
+        self.last_command: str | None = None
 
     def monitor_vivado_process(
         self,
@@ -638,6 +643,9 @@ class VivadoErrorReporter:
                         print(line)  # Echo the output
                         if line == BITSTREAM_COPIED_MARKER:
                             self.bitstream_copied = True
+                        command = COMMAND_LINE.match(line)
+                        if command:
+                            self.last_command = command[1]
 
                         # Parse for errors
                         line_errors, line_warnings = self.parser.parse_output(line)
@@ -1176,6 +1184,7 @@ def run_vivado_with_error_reporting(
         reported_bitstream_copy=reporter.bitstream_copied,
         stdout_errors=stdout_errors,
         stdout_warnings=stdout_warnings,
+        stdout_last_command=reporter.last_command,
     )
 
 

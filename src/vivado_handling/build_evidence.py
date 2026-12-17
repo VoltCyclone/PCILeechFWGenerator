@@ -359,15 +359,18 @@ def bitstream_candidates(root: Path) -> tuple[Path, ...]:
     """Every ``output/*.bit`` entry, counted as PORTABLE_PUBLISH_RESULT does.
 
     Raises:
-        OSError: ``output/`` cannot be listed. glob() would hide that and
-            report no images.
+        OSError: ``output/`` exists but cannot be listed or read. Only a
+            missing path, or one that is not a directory, has no images.
     """
     published = root / "output"
-    if not published.is_dir():
+    try:
+        entries = os.scandir(published)
+    except (FileNotFoundError, NotADirectoryError):
         return ()
-    with os.scandir(published):
-        pass
-    return tuple(sorted(published.glob("*.bit")))
+    with entries:
+        # One listing, read here: a later glob() would hide a read error.
+        names = [entry.name for entry in entries if entry.name.endswith(".bit")]
+    return tuple(sorted(published / name for name in names))
 
 
 def unpublished_bitstreams(root: Path) -> tuple[Path, ...]:
