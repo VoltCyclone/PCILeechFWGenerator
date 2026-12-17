@@ -268,6 +268,78 @@ def test_requester_artifacts_survive_portable_staging_and_are_hash_checked(
         validate_stage2_artifacts(tmp_path, board=BOARD)
 
 
+@pytest.mark.parametrize("qualified", [True, False])
+def test_build_all_checks_vivado_before_project_creation_for_startup_builds(
+    tmp_path, monkeypatch, qualified
+):
+    """A startup-qualified build refuses an older Vivado before any setup."""
+    from pcileechfwgenerator.device_clone.requester_tracking import (
+        startup_qualification_for,
+    )
+    from pcileechfwgenerator.vivado_handling.pcileech_build_integration import (
+        write_stage2_manifest,
+    )
+    from pcileechfwgenerator.vivado_handling.requester_qualification import (
+        startup_vivado_version_check_tcl,
+    )
+
+    from tests.test_msix_artifact_staging import (
+        BOARD,
+        _forbid_stock_lookup,
+        _integration,
+        _stage2,
+    )
+
+    plan = (
+        policy(
+            extended_tag_supported=False,
+            startup_qualification=startup_qualification_for("pcileech_100t484_x1"),
+        )
+        if qualified
+        else policy()
+    )
+    _stage2(tmp_path)
+    source = tmp_path / "src" / "pcileech_req_gate.sv"
+    source.write_text("module requester; endmodule\n")
+    (tmp_path / "requester_plan.tcl").write_text(render_requester_plan_tcl(plan))
+    (tmp_path / "requester_policy.json").write_text(plan.model_dump_json())
+    previous = json.loads((tmp_path / "stage2_artifacts.json").read_text())
+    write_stage2_manifest(
+        tmp_path,
+        board=BOARD,
+        sources=[*previous["sources"], source.name],
+        constraints=previous["constraints"],
+        generated_memories=previous["generated_memories"],
+        ip_definitions=previous["ip"]["xci"],
+    )
+    _forbid_stock_lookup(monkeypatch)
+    text = _integration(tmp_path).create_unified_build_script(BOARD).read_text()
+
+    check = startup_vivado_version_check_tcl()
+    if not qualified:
+        assert "_startup_vivado" not in text
+        return
+    assert text.count(check) == 1
+    # Before the project, and so before any IP setup an old Vivado could fail.
+    assert text.index(check) < text.index("create_project")
+    # The revision check needs the live IP and stays in the requester guard.
+    assert text.index("::pcileech_requester::apply") > text.index("create_project")
+    assert "CORE_REVISION" not in text
+
+    tclsh = shutil.which("tclsh")
+    if not tclsh:
+        pytest.skip("tclsh is not installed")
+    for version, refused in (("2025.2", True), ("2026.1", False), ("2026.2", False)):
+        probe = tmp_path / f"probe_{version}.tcl"
+        probe.write_text(f"proc version {{args}} {{return {version}}}\n" + check)
+        run = subprocess.run(
+            [tclsh, str(probe)], text=True, capture_output=True, timeout=10
+        )
+        assert (run.returncode != 0) is refused, run.stderr
+        if refused:
+            assert f"Unqualified requester Vivado version {version}:" in run.stderr
+
+
 def test_manifest_refuses_requester_rtl_without_plan(tmp_path):
     from pcileechfwgenerator.vivado_handling.pcileech_build_integration import (
         BuildArtifactError,

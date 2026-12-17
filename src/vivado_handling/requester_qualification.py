@@ -46,6 +46,24 @@ def unqualified_vivado_message(version: str) -> str:
     )
 
 
+def startup_vivado_version_check_tcl() -> str:
+    """Return Tcl that refuses a Vivado older than 2026.1, or an unparseable one.
+
+    The startup guard runs it beside the live-IP checks, and build_all.tcl
+    runs it before project creation, so an older Vivado stops before project
+    and IP setup can fail on it first.
+    """
+    # The DRP startup controller was qualified against the pcie_7x core that
+    # Vivado 2026.1 generates. Newer releases are allowed; older ones and
+    # unparseable version strings are refused. Say which version to install.
+    return (
+        "set _startup_vivado [version -short]\n"
+        "if {![regexp {^[0-9]+(\\.[0-9]+)+$} $_startup_vivado] || "
+        f"[package vcompare $_startup_vivado {MIN_STARTUP_VIVADO}] < 0}} "
+        f'{{error "{unqualified_vivado_message("$_startup_vivado")}"}}\n'
+    )
+
+
 def qualify_staged_startup(
     staging_dir: Path, *, sources: Iterable[str], board: Optional[str]
 ) -> Optional[models.RequesterStartupQualification]:
@@ -92,15 +110,8 @@ def startup_qualification_guard_tcl(
     )
     return (
         f"set _startup_ip {ip_variable}\n"
-        # The DRP startup controller was qualified against the pcie_7x core
-        # that Vivado 2026.1 generates. Newer releases are allowed; older ones
-        # and unparseable version strings are refused. Say which version to
-        # install.
-        "set _startup_vivado [version -short]\n"
-        "if {![regexp {^[0-9]+(\\.[0-9]+)+$} $_startup_vivado] || "
-        f"[package vcompare $_startup_vivado {MIN_STARTUP_VIVADO}] < 0}} "
-        f'{{error "{unqualified_vivado_message("$_startup_vivado")}"}}\n'
-        'if {[get_property IPDEF $_startup_ip] ne "xilinx.com:ip:pcie_7x:3.3"} '
+        + startup_vivado_version_check_tcl()
+        + 'if {[get_property IPDEF $_startup_ip] ne "xilinx.com:ip:pcie_7x:3.3"} '
         '{error "Unqualified requester IP version"}\n'
         # pcie_7x has been 3.3 since 2016.2, so the IPDEF alone says little.
         # The core revision is what changes between releases (2026.1: Rev 27).

@@ -42,7 +42,11 @@ from .memory_ip_contract import (
     CAPTURE_MEMORY_CONTRACT_TCL,
     RESTORE_MEMORY_CONTRACT_TCL,
 )
-from .requester_plan import PLAN_FILES, PLAN_TCL, REQUESTER_SOURCE
+from .requester_plan import PLAN_FILES, PLAN_TCL, POLICY_JSON, REQUESTER_SOURCE
+from .requester_qualification import (
+    MIN_STARTUP_VIVADO,
+    startup_vivado_version_check_tcl,
+)
 from .timing_hooks import (
     GENERATOR_HOOKS_DIR,
     PHYS_OPT_PRE_HOOK,
@@ -664,6 +668,20 @@ class PCILeechBuildIntegration:
             "stage2_manifest": manifest,
         }
 
+    def _requester_startup_qualified(self, manifest: Dict[str, Any]) -> bool:
+        """Say whether this build's requester policy needs the startup check.
+
+        Reads the hash-checked policy the way the Vivado preflight does, and
+        fails closed: an unreadable policy beside requester RTL counts.
+        """
+        if REQUESTER_SOURCE not in manifest.get("sources", ()):
+            return False
+        try:
+            policy = json.loads((self.output_dir / POLICY_JSON).read_text("utf-8"))
+        except (OSError, ValueError):
+            return True
+        return not isinstance(policy, dict) or bool(policy.get("startup_qualification"))
+
     def _load_stage2_manifest(self, board_name: str) -> Dict[str, Any]:
         """Validate and cache the Stage 2 manifest for ``board_name``."""
         cached = getattr(self, "_stage2_manifest", None)
@@ -860,6 +878,15 @@ class PCILeechBuildIntegration:
             )
         fpga_part = board_config["fpga_part"]
         project_name = safe_format("pcileech_{board_name}", board_name=board_name)
+        startup_vivado_check = ""
+        if self._requester_startup_qualified(build_env["stage2_manifest"]):
+            # Refuse an older Vivado before project and IP setup can fail on
+            # it. The requester guard repeats this and checks the live IP.
+            startup_vivado_check = (
+                "\n# This donor's requester startup controller needs "
+                f"Vivado {MIN_STARTUP_VIVADO} or newer.\n"
+                + startup_vivado_version_check_tcl()
+            )
 
         script_content = safe_format(
             """
@@ -868,7 +895,7 @@ class PCILeechBuildIntegration:
 
 puts "Starting PCILeech build for board: {board_name}"
 puts "FPGA Part: {fpga_part}"
-
+{startup_vivado_check}
 # Change to board-specific directory for relative path resolution
 cd [file dirname [info script]]
 puts "Working directory: [pwd]"
@@ -893,6 +920,7 @@ puts "Adding source files..."
             board_name=board_name,
             fpga_part=fpga_part,
             project_name=project_name,
+            startup_vivado_check=startup_vivado_check,
         )
 
         # Add source files (deduplicate exact paths to avoid true duplicates)
