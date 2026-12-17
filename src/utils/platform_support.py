@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import platform
+from pathlib import Path
 from typing import Final, Optional
 
 # Commands that touch a donor or a capture. Live builds and `capture collect`
@@ -14,13 +16,26 @@ LINUX_ONLY_COMMANDS: Final[frozenset[str]] = frozenset(
     {"build", "capture", "check", "tui"}
 )
 
+# WSL leaves these behind even with a custom kernel whose release string
+# doesn't say "microsoft". The environment variable doesn't survive sudo.
+_WSL_MARKERS: tuple[Path, ...] = (
+    Path("/proc/sys/fs/binfmt_misc/WSLInterop"),
+    Path("/run/WSL"),
+)
+
+
+def _is_wsl() -> bool:
+    if "microsoft" in platform.release().lower() or os.environ.get("WSL_DISTRO_NAME"):
+        return True
+    return any(marker.exists() for marker in _WSL_MARKERS)
+
 
 def host_platform() -> str:
     """Name this host's OS the way users know it: Linux, WSL, Windows, macOS."""
     system = platform.system()
     if system == "Linux":
-        # WSL kernels say "microsoft" in their release, and WSL has no VFIO.
-        return "WSL" if "microsoft" in platform.release().lower() else "Linux"
+        # WSL has no VFIO.
+        return "WSL" if _is_wsl() else "Linux"
     if system == "Darwin":
         return "macOS"
     if system == "Windows" or system.upper().startswith(("CYGWIN", "MSYS", "MINGW")):

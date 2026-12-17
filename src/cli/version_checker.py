@@ -9,6 +9,7 @@ import os
 import secrets
 import shlex
 import stat
+import subprocess
 import sys
 import threading
 from datetime import datetime, timedelta
@@ -419,14 +420,18 @@ def upgrade_command(
     ``repo_root`` is set for a git source checkout, and ``tool`` is ``"pipx"``
     or ``"uv"`` for an app those tools manage.
     """
+    # cmd.exe and PowerShell don't understand POSIX single quotes.
+    quote = (
+        (lambda arg: subprocess.list2cmdline([arg])) if os.name == "nt" else shlex.quote
+    )
     try:
         if repo_root:
-            return f"git -C {shlex.quote(repo_root)} pull --recurse-submodules"
+            return f"git -C {quote(repo_root)} pull --recurse-submodules"
         if tool == "pipx":
             return "pipx upgrade pcileechfwgenerator"
         if tool == "uv":
             return "uv tool upgrade pcileechfwgenerator"
-        python = shlex.quote(executable)
+        python = quote(executable)
         sudo = "sudo -E " if needs_sudo else ""
         if installer == "uv":
             return (
@@ -528,7 +533,7 @@ def report_update_status(*, skip: bool = False, wait: float = 4.0) -> None:
         if updates_suppressed(skip=skip):
             return
         if not CACHE_SUPPORTED:
-            _report_uncached_status()
+            _report_uncached_status(wait)
             return
         thread = refresh_in_background(skip=skip)
         if thread is not None:
@@ -561,9 +566,21 @@ def report_update_status(*, skip: bool = False, wait: float = 4.0) -> None:
         pass
 
 
-def _report_uncached_status() -> None:
-    """Ask PyPI directly where there is no cache; the user ran ``version``."""
-    latest, current = fetch_latest_version(), get_installed_version()
+def _report_uncached_status(wait: float) -> None:
+    """Ask PyPI directly where there is no cache; the user ran ``version``.
+
+    The lookup runs on a daemon thread so a slow DNS lookup can't hold the
+    command past *wait*: the socket timeout is not an overall deadline.
+    """
+    result: list[str | None] = []
+    thread = threading.Thread(
+        target=lambda: result.append(fetch_latest_version()),
+        name="pcileech-version-check",
+        daemon=True,
+    )
+    thread.start()
+    thread.join(timeout=wait)
+    latest, current = (result[0] if result else None), get_installed_version()
     if latest is None:
         log_info_safe(
             logger,

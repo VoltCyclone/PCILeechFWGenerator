@@ -1,7 +1,9 @@
 """Unsupported hosts get one clear refusal instead of a crash."""
 
 import importlib.util
+import io
 import json
+import logging
 import os
 import platform
 import sys
@@ -21,6 +23,13 @@ from tests.test_snapshot_learning import learning_capture, read
 
 SRC = Path(pcileech.__file__).resolve().parent / "src"
 POSIX_ONLY_FLAGS = ("O_NOFOLLOW", "O_NONBLOCK", "O_DIRECTORY", "O_CLOEXEC")
+
+
+@pytest.fixture(autouse=True)
+def not_wsl(monkeypatch):
+    """Keep a WSL dev box from reading as WSL unless a test says so."""
+    monkeypatch.setattr(platform_support, "_WSL_MARKERS", ())
+    monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
 
 
 def as_host(monkeypatch, system, release="6.8.0-45-generic"):
@@ -43,6 +52,21 @@ def as_host(monkeypatch, system, release="6.8.0-45-generic"):
 def test_host_platform_names(monkeypatch, system, release, expected):
     as_host(monkeypatch, system, release)
     assert platform_support.host_platform() == expected
+
+
+def test_wsl_with_a_custom_kernel(monkeypatch, tmp_path):
+    as_host(monkeypatch, "Linux", "6.6.72-custom")
+    assert platform_support.host_platform() == "Linux"
+    interop = tmp_path / "WSLInterop"
+    interop.touch()
+    monkeypatch.setattr(platform_support, "_WSL_MARKERS", (interop,))
+    assert platform_support.host_platform() == "WSL"
+
+
+def test_wsl_from_the_environment(monkeypatch):
+    as_host(monkeypatch, "Linux", "6.6.72-custom")
+    monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
+    assert platform_support.host_platform() == "WSL"
 
 
 @pytest.mark.parametrize("command", ["build", "capture", "check", "tui"])
@@ -133,6 +157,30 @@ def test_main_refuses_before_requirements_or_update_check(monkeypatch, cli, argv
     kwargs = cli.error.call_args.kwargs
     assert kwargs["prefix"] == "MAIN"
     assert f"cannot run `{argv[0]}` on Windows" in kwargs["reason"]
+
+
+def test_refusal_survives_a_legacy_windows_code_page(monkeypatch):
+    """Redirected Windows output is cp1252, which can't encode the separators."""
+    as_host(monkeypatch, "Windows", "10")
+    raw = io.BytesIO()
+    stdout = io.TextIOWrapper(raw, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", stdout)
+    monkeypatch.setattr(sys, "argv", ["pcileech", "--no-report-errors", "check"])
+    monkeypatch.setattr(pcileech, "_configure_telemetry", Mock())
+    monkeypatch.setattr(
+        pcileech, "check_and_install_requirements", Mock(side_effect=AssertionError)
+    )
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+    try:
+        assert pcileech.main() == 1
+        stdout.flush()
+    finally:
+        root.handlers[:] = handlers
+        root.setLevel(level)
+    assert "requires Linux and cannot run `check` on Windows" in raw.getvalue().decode(
+        "cp1252"
+    )
 
 
 def test_main_still_runs_version_off_linux(monkeypatch, cli):
@@ -233,6 +281,32 @@ def test_version_command_asks_pypi_directly_without_a_cache(
     else:
         prompt.assert_not_called()
         assert info.call_args.args[1].startswith("Up to date")
+
+
+def test_uncached_check_honours_the_wait(monkeypatch, no_cache):
+    release = __import__("threading").Event()
+    monkeypatch.setattr(checker, "fetch_latest_version", lambda: release.wait(5))
+    monkeypatch.setattr(checker, "get_installed_version", lambda: "0.24.6")
+    info = Mock()
+    monkeypatch.setattr(checker, "log_info_safe", info)
+    try:
+        checker.report_update_status(wait=0.05)
+    finally:
+        release.set()
+    assert info.call_args.args[1].startswith("Could not check PyPI")
+
+
+def test_windows_upgrade_command_uses_windows_quoting(monkeypatch):
+    fake = without_attrs(os, "geteuid")
+    fake.name = "nt"
+    monkeypatch.setattr(checker, "os", fake)
+    command = checker.upgrade_command(
+        executable=r"C:\Program Files\Python312\python.exe", installer="pip"
+    )
+    assert command == (
+        '"C:\\Program Files\\Python312\\python.exe" -m pip install --upgrade '
+        "pcileechfwgenerator"
+    )
 
 
 def test_upgrade_command_without_geteuid(monkeypatch):

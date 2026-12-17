@@ -1128,6 +1128,12 @@ def main():
     # command that can't run here.
     refusal = unsupported_platform_message(args.command)
     if refusal is not None:
+        # A redirected Windows console uses a legacy code page that can't
+        # encode the log separators; replace them rather than lose the line.
+        try:
+            sys.stdout.reconfigure(errors="replace")  # type: ignore[union-attr]
+        except (AttributeError, ValueError):
+            pass
         setup_logging(level=logging.ERROR if args.quiet else logging.INFO)
         log_error_safe(get_logger(__name__), "{reason}", prefix="MAIN", reason=refusal)
         return 1
