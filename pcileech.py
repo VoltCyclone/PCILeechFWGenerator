@@ -17,6 +17,7 @@ import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import NoReturn
 
 project_root = Path(__file__).resolve().parent
 
@@ -606,7 +607,7 @@ def ensure_output_directory(args: argparse.Namespace) -> Path:
     try:
         output_dir.mkdir(parents=True, exist_ok=True)
     except PermissionError:
-        raise unwritable_output_error(output_dir, args) from None
+        raise_unwritable_output(output_dir, args)
     require_writable_output(output_dir, args)
     return output_dir
 
@@ -614,14 +615,16 @@ def ensure_output_directory(args: argparse.Namespace) -> Path:
 def require_writable_output(output_dir: Path, args: argparse.Namespace) -> None:
     """Fail before a stage starts writing into a directory it cannot write."""
     if not os.access(output_dir, os.W_OK | os.X_OK):
-        raise unwritable_output_error(output_dir, args)
+        raise_unwritable_output(output_dir, args)
 
 
-def unwritable_output_error(output_dir: Path, args: argparse.Namespace) -> Exception:
-    """Name the directory that blocks the build and how to fix it.
+def raise_unwritable_output(output_dir: Path, args: argparse.Namespace) -> NoReturn:
+    """Log which directory blocks the build and how to fix it, then raise.
 
-    The usual cause is an earlier ``sudo`` run that left the datastore or its
+    The usual cause is an earlier ``sudo`` run that left the capture or its
     output owned by root, so a later non-root (offline) build cannot write.
+    The log names the paths; the raised error does not, so telemetry stays
+    path-free whatever characters the user's folder names contain.
     """
     import shlex
 
@@ -640,48 +643,51 @@ def unwritable_output_error(output_dir: Path, args: argparse.Namespace) -> Excep
             blocker = blocker.parent
     euid = os.geteuid() if hasattr(os, "geteuid") else None
     by_root = owner == 0 and euid not in (None, 0)
+    root_note = ""
+    if by_root:
+        root_note = " (owned by root, probably from an earlier sudo run)"
 
-    # Paths are quoted so the telemetry scrubber removes them whole, spaces
-    # and all.
     if blocker == output_dir:
-        problem = f'The build output directory "{output_dir}" is not writable'
+        problem = f"The build output directory {output_dir} is not writable"
     else:
         problem = (
-            f'Cannot create the build output directory "{output_dir}": '
-            f'"{blocker}" is not writable'
+            f"Cannot create the build output directory {output_dir}: "
+            f"{blocker} is not writable"
         )
-    problem += " by the current user"
-    if by_root:
-        problem += " (it is owned by root, probably from an earlier sudo run)"
 
-    # Offer a recursive chown only for folders known to belong to this build:
-    # the donor capture (or a folder inside it), or the output folder itself
-    # when it is inside the home directory. Never a shared or system folder.
+    # Ownership advice only covers the donor capture this build reads from:
+    # the capture folder itself (not its contents) so output/ can be created,
+    # or the output folder inside it, which holds only this tool's artifacts.
     datastore = Path(getattr(args, "datastore", "pcileech_datastore"))
     datastore = datastore.expanduser().resolve()
     try:
-        in_capture = (datastore / "device_context.json").is_file() and (
-            blocker == datastore or datastore in blocker.parents
-        )
+        is_capture = (datastore / "device_context.json").is_file()
     except OSError:
-        in_capture = False
-    try:
-        own_output = blocker == output_dir and Path.home().resolve() in (
-            output_dir.parents
-        )
-    except (RuntimeError, KeyError, OSError):
-        own_output = False
+        is_capture = False
     fixes = []
-    if in_capture or own_output:
+    if is_capture and (blocker == datastore or datastore in blocker.parents):
+        recursive = "-R " if blocker == output_dir != datastore else ""
         fixes.append(
-            "take ownership: sudo chown -R $(id -u):$(id -g) "
+            f"take ownership: sudo chown {recursive}$(id -u):$(id -g) "
             + shlex.quote(str(blocker))
         )
     if by_root:
         fixes.append("run this build with sudo, the same way as the earlier run")
     fixes.append("write the build somewhere you own with --output <directory>")
     steps = "\n".join(f"  - {fix}" for fix in fixes)
-    return ConfigurationError(f"{problem}. Fix it with one of:\n{steps}")
+    log_error_safe(
+        get_logger(__name__),
+        "{problem} by the current user{note}. Fix it with one of:\n{steps}",
+        prefix="BUILD",
+        problem=problem,
+        note=root_note,
+        steps=steps,
+    )
+    raise ConfigurationError(
+        # "user <word>" would be scrubbed as a user name in telemetry.
+        f"The build output directory is not writable by you{root_note}; "
+        "see the fix above"
+    ) from None
 
 
 def create_parser():
