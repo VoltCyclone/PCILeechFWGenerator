@@ -352,7 +352,7 @@ def test_clean_exit_without_bitstream_names_the_vivado_error(
     assert error.problem == "missing" and error.bitstreams == ()
     message = str(error)
     assert message.startswith(
-        "Vivado exited with status 0 but wrote no bitstream to output/: "
+        "Vivado exited with status 0 and no bitstream is in output/: "
         "the requester gate stopped the build: Unqualified requester Vivado "
         "version 2023.2"
     )
@@ -387,7 +387,7 @@ def test_clean_exit_without_bitstream_reports_the_first_tool_error(
         runner.run()
 
     assert str(caught.value) == (
-        "Vivado exited with status 0 but wrote no bitstream to output/: it "
+        "Vivado exited with status 0 and no bitstream is in output/: it "
         "stopped at synth_design after 1 error(s); first: [Synth 8-439] "
         "module 'missing_core' not found"
     )
@@ -404,11 +404,53 @@ def test_clean_exit_without_bitstream_or_logged_error(tmp_path, monkeypatch, cap
 
     assert caught.value.problem == "missing"
     assert str(caught.value) == (
-        "Vivado exited with status 0 but wrote no bitstream to output/: Vivado "
-        "logged no error (last step: unknown), so the build script stopped "
-        "before writing the bitstream"
+        "Vivado exited with status 0 and no bitstream is in output/: Vivado "
+        "logged no error (last step: unknown) and did not report copying a "
+        "bitstream, so the build script stopped early"
     )
     assert "Unqualified bitstream" not in caplog.text
+
+
+def test_bitstream_removed_after_a_completed_run_is_not_blamed_on_vivado(
+    tmp_path, monkeypatch
+):
+    script = _project(tmp_path, bitstream=False)
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    result = _clean_exit(
+        tmp_path,
+        "Build completed successfully!",
+        "Bitstream location: ./output/pcileech_top.bit",
+    )
+    monkeypatch.setattr(
+        vivado_error_reporter, "run_vivado_with_error_reporting", lambda *a, **k: result
+    )
+    _refuse_publish(monkeypatch)
+
+    with pytest.raises(BitstreamOutputError) as caught:
+        runner.run()
+
+    assert caught.value.problem == "missing"
+    assert str(caught.value) == (
+        "Vivado exited with status 0 and no bitstream is in output/: Vivado "
+        "reported copying one there, so something moved or deleted it after "
+        "the build, such as another build using the same output directory"
+    )
+
+
+def test_bitstream_vanishing_during_the_check_is_reported_missing(
+    tmp_path, monkeypatch
+):
+    script = _project(tmp_path)
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    _refuse_publish(monkeypatch)
+    image = tmp_path / "output" / "pcileech_top.bit"
+    monkeypatch.setattr(vivado_runner, "bitstream_candidates", lambda root: (image,))
+    image.unlink()
+
+    with pytest.raises(BitstreamOutputError) as caught:
+        runner.run()
+
+    assert caught.value.problem == "missing"
 
 
 def test_leftover_bitstreams_are_listed_and_refused(tmp_path, monkeypatch, caplog):

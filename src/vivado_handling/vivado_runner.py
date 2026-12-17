@@ -8,7 +8,9 @@ designed to replace the complex container-based approach.
 
 import logging
 import os
+import re
 import shlex
+import stat
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -316,7 +318,14 @@ class VivadoRunner:
         this; this check only replaces its generic refusal with the reason.
         """
         images = bitstream_candidates(build_dir)
-        if len(images) == 1 and images[0].is_file() and images[0].stat().st_size:
+        image_stat = None
+        if len(images) == 1:
+            try:
+                image_stat = images[0].stat()
+            except OSError:
+                # Moved or deleted since the listing: report it as missing.
+                images = ()
+        if image_stat and stat.S_ISREG(image_stat.st_mode) and image_stat.st_size:
             return
         published = build_dir / "output"
         if not images:
@@ -387,7 +396,13 @@ class VivadoRunner:
                 part=manifest.part,
                 jobs=self.vivado_jobs,
             )
-        if diagnostics.gate:
+        if self._log_reports_bitstream_copy(result):
+            cause = (
+                "Vivado reported copying one there, so something moved or "
+                "deleted it after the build, such as another build using the "
+                "same output directory"
+            )
+        elif diagnostics.gate:
             cause = safe_format(
                 "the {gate} gate stopped the build: {message}",
                 gate=diagnostics.gate,
@@ -408,12 +423,12 @@ class VivadoRunner:
             )
         else:
             cause = safe_format(
-                "Vivado logged no error (last step: {step}), so the build "
-                "script stopped before writing the bitstream",
+                "Vivado logged no error (last step: {step}) and did not report "
+                "copying a bitstream, so the build script stopped early",
                 step=diagnostics.last_step,
             )
         message = safe_format(
-            "Vivado exited with status {code} but wrote no bitstream to "
+            "Vivado exited with status {code} and no bitstream is in "
             "output/: {cause}",
             code=diagnostics.exit_code,
             cause=cause,
@@ -428,6 +443,18 @@ class VivadoRunner:
         error = BitstreamOutputError(message, problem="missing")
         error.vivado_diagnostics = diagnostics
         return error
+
+    def _log_reports_bitstream_copy(self, result) -> bool:
+        """Whether this run's batch log has the script's post-copy message."""
+        log = self.output_dir / "vivado_build.log"
+        started = getattr(result, "started_at_ns", None)
+        try:
+            if started is None or log.stat().st_mtime_ns < started:
+                return False
+            text = log.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+        return re.search(r"^Build completed successfully!$", text, re.M) is not None
 
     def _report_unpublished_build(self, error: BuildPublishError) -> None:
         """Say what Vivado left behind and why it is not a qualified result."""
