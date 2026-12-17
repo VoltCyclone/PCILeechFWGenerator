@@ -233,6 +233,23 @@ class TestGetVivadoVersion:
         )
         assert get_vivado_version("/x/vivado") == "2023.2.1"
 
+    @pytest.mark.parametrize(
+        "out, expected",
+        [
+            ("Vivado wrapper v1.0\nVivado v2026.1 (64-bit)\n", "2026.1"),
+            ("Vivado wrapper v1.0\n", "unknown"),
+            ("Vivado v2025.2 (64-bit)\nVivado v2026.1 (64-bit)\n", "unknown"),
+        ],
+    )
+    def test_only_the_vivado_banner_gives_the_version(self, monkeypatch, out, expected):
+        """A wrapper's own version line is not the tool version."""
+        monkeypatch.setattr(
+            vivado_utils.subprocess,
+            "run",
+            lambda *a, **k: _completed(0, out),
+        )
+        assert get_vivado_version("/x/vivado") == expected
+
     def test_malformed_output_returns_unknown(self, monkeypatch):
         out = "this output has no version token at all"
         monkeypatch.setattr(

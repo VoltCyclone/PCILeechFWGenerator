@@ -15,12 +15,21 @@ from pcileechfwgenerator.exceptions import (
     BuildPublishError,
     VivadoIntegrationError,
 )
-from pcileechfwgenerator.vivado_handling import build_evidence
+from pcileechfwgenerator.vivado_handling import (
+    build_evidence,
+)
 from pcileechfwgenerator.vivado_handling import pcileech_build_integration as pbi
-from pcileechfwgenerator.vivado_handling import vivado_error_reporter, vivado_runner
+from pcileechfwgenerator.vivado_handling import (
+    vivado_error_reporter,
+    vivado_runner,
+    vivado_utils,
+)
 from pcileechfwgenerator.vivado_handling.build_evidence import (
     record_build_success,
     write_build_manifest,
+)
+from pcileechfwgenerator.vivado_handling.requester_qualification import (
+    unqualified_vivado_message,
 )
 from pcileechfwgenerator.vivado_handling.vivado_diagnostics import VivadoDiagnostics
 
@@ -84,8 +93,7 @@ def test_unexpected_script_traceback_reports_its_final_line(tmp_path):
     assert not (tmp_path / "output" / "build_result.json").exists()
 
 
-def test_qualified_plan_on_other_vivado_names_the_scope_gate(tmp_path):
-    """Hypothesis (b): reached only if the Tcl version guard did not run."""
+def _qualified_project(tmp_path, tool_version):
     from pcileechfwgenerator.device_clone.requester_tracking import (
         startup_qualification_for,
     )
@@ -112,7 +120,7 @@ def test_qualified_plan_on_other_vivado_names_the_scope_gate(tmp_path):
     (tmp_path / "output").mkdir()
     (tmp_path / "output" / "top.bit").write_bytes(b"image")
     (tmp_path / "reports").mkdir()
-    (tmp_path / "reports" / "tool_version.txt").write_text("2026.2\n")
+    (tmp_path / "reports" / "tool_version.txt").write_text(tool_version + "\n")
     (tmp_path / "requester_plan_resolved.json").write_text(
         json.dumps(
             policy
@@ -126,11 +134,32 @@ def test_qualified_plan_on_other_vivado_names_the_scope_gate(tmp_path):
             }
         )
     )
+    return script
+
+
+@pytest.mark.parametrize(
+    "tool_version", ["2025.2", "2024.2", "2026.0", "2026.1_AR1", "v2026.1", ""]
+)
+def test_qualified_plan_on_older_or_unparseable_vivado_names_the_scope_gate(
+    tmp_path, tool_version
+):
+    """Hypothesis (b): reached only if the Tcl version guard did not run."""
+    script = _qualified_project(tmp_path, tool_version)
     with pytest.raises(BuildPublishError) as caught:
         record_build_success(script)
     assert caught.value.reason == (
         "Requester plan is outside startup qualification scope"
     )
+
+
+@pytest.mark.parametrize("tool_version", ["2026.1", "2026.1.1", "2026.2", "2027.1"])
+def test_qualified_plan_publishes_on_vivado_2026_1_or_newer(tmp_path, tool_version):
+    """2026.1 and every newer release publish a startup-qualified build."""
+    script = _qualified_project(tmp_path, tool_version)
+    record_build_success(script)
+    record = json.loads((tmp_path / "output" / "build_result.json").read_text())
+    assert record["tool_version"] == tool_version
+    assert record["requester"]["model_evidence"]
 
 
 def test_telemetry_reports_the_reason_not_the_command_line():
@@ -259,8 +288,10 @@ def test_requester_version_gate_says_what_to_install():
     qualification = startup_qualification_for("pcileech_100t484_x1")
     tcl = startup_qualification_guard_tcl(qualification, ip_variable="$ip")
     # The found version is interpolated, and the gate classifier still matches.
-    assert "Unqualified requester Vivado version [version -short]:" in tcl
-    assert "Build with Vivado 2026.1." in tcl
+    assert "Unqualified requester Vivado version $_startup_vivado:" in tcl
+    assert "Build with Vivado 2026.1 or newer." in tcl
+    assert "package vcompare $_startup_vivado 2026.1" in tcl
+    assert "get_property CORE_REVISION $_startup_ip" in tcl
 
 
 def test_missing_vivado_binary_reports_the_launch_error(tmp_path):
@@ -353,9 +384,7 @@ def test_clean_exit_without_bitstream_names_the_vivado_error(
     result = _clean_exit(
         tmp_path,
         "Command: generate_target",
-        "ERROR: Unqualified requester Vivado version 2023.2: this donor's "
-        "completion-timeout capability needs the startup controller qualified "
-        "on Vivado 2026.1. Build with Vivado 2026.1.",
+        "ERROR: " + unqualified_vivado_message("2023.2"),
     )
     monkeypatch.setattr(
         vivado_error_reporter, "run_vivado_with_error_reporting", lambda *a, **k: result
@@ -771,3 +800,148 @@ def test_bitstream_output_error_survives_pickle_and_copy():
         assert clone.problem == "multiple"
         assert clone.bitstreams == (image,)
         assert clone.vivado_diagnostics == error.vivado_diagnostics
+
+
+def _preflight_runner(tmp_path, monkeypatch, script, executable_version, path=None):
+    """Return a runner whose Vivado reports *executable_version*, and launches."""
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    if path is not None:
+        runner = vivado_runner.VivadoRunner("pcileech_100t484_x1", tmp_path, path)
+        monkeypatch.setattr(runner, "_prepare_ip_artifacts", lambda: None)
+        monkeypatch.setattr(runner, "_is_running_in_container", lambda: False)
+    monkeypatch.setattr(
+        vivado_utils, "get_vivado_version", lambda exe, cwd=None: executable_version
+    )
+    launches = []
+
+    def vivado(*args, **kwargs):
+        launches.append(args)
+        return SimpleNamespace(exit_code=0, timed_out=False)
+
+    monkeypatch.setattr(
+        vivado_error_reporter, "run_vivado_with_error_reporting", vivado
+    )
+    return runner, launches
+
+
+@pytest.mark.parametrize("version", ["2024.2", "2025.2", "2023.2"])
+def test_runner_refuses_older_vivado_before_launch(tmp_path, monkeypatch, version):
+    """A known Vivado older than 2026.1 stops before Vivado launches."""
+    script = _qualified_project(tmp_path, "2026.1")
+    runner, launches = _preflight_runner(tmp_path, monkeypatch, script, version)
+    with pytest.raises(vivado_runner.VivadoIntegrationError) as caught:
+        runner.run()
+    message = str(caught.value)
+    assert message.startswith(f"Unqualified requester Vivado version {version}:")
+    assert "Build with Vivado 2026.1 or newer." in message
+    assert launches == []
+
+
+def test_preflight_refusal_carries_requester_gate_diagnostics(tmp_path, monkeypatch):
+    """Telemetry gets the gate and part, and no exit code from a Vivado never run."""
+    script = _qualified_project(tmp_path, "2026.1")
+    runner, launches = _preflight_runner(tmp_path, monkeypatch, script, "2025.2")
+    with pytest.raises(vivado_runner.VivadoIntegrationError) as caught:
+        runner.run()
+    assert launches == []
+    diagnostics = caught.value.vivado_diagnostics
+    assert diagnostics.gate == "requester"
+    assert diagnostics.gate_message == str(caught.value)
+    assert diagnostics.part == "xc7a100tfgg484-1"
+    assert diagnostics.exit_code is None
+    report = telemetry.build_report(caught.value)["vivado"]
+    assert report["gate"] == "requester"
+    assert report["part"] == "xc7a100tfgg484-1"
+    assert report["exit_code"] is None
+    assert report["last_step"] == "gate"
+
+
+@pytest.mark.parametrize("version", ["2026.1", "2026.1.1", "2026.2", "unknown"])
+def test_runner_launches_newer_or_unknown_vivado(tmp_path, monkeypatch, version):
+    """Unknown passes here: the Tcl guard inside Vivado stays authoritative."""
+    script = _qualified_project(tmp_path, "2026.2")
+    runner, launches = _preflight_runner(tmp_path, monkeypatch, script, version)
+    runner.run()
+    assert len(launches) == 1
+
+
+def test_runner_only_warns_on_a_version_guessed_from_the_path(
+    tmp_path, monkeypatch, caplog
+):
+    """A directory name alone never refuses; the Tcl guard decides."""
+    script = _qualified_project(tmp_path, "2026.2")
+    runner, launches = _preflight_runner(
+        tmp_path, monkeypatch, script, "unknown", path="/tools/Xilinx/2025.2/Vivado"
+    )
+    with caplog.at_level(logging.WARNING):
+        runner.run()
+    assert len(launches) == 1
+    assert "install path suggests 2025.2" in caplog.text
+
+
+def test_runner_ignores_a_stale_policy_outside_the_manifest(tmp_path, monkeypatch):
+    """A policy left by an earlier board's build doesn't apply to this one."""
+    script = _project(tmp_path)
+    (tmp_path / "requester_policy.json").write_text(
+        json.dumps({"startup_qualification": {"qualification_id": "stale"}})
+    )
+    runner, launches = _preflight_runner(tmp_path, monkeypatch, script, "2024.2")
+    runner.run()
+    assert len(launches) == 1
+
+
+def test_runner_treats_a_failing_version_probe_as_unknown(tmp_path, monkeypatch):
+    """A probe that raises leaves the launch and Tcl guard to report."""
+    script = _qualified_project(tmp_path, "2026.2")
+    runner, launches = _preflight_runner(tmp_path, monkeypatch, script, "2026.2")
+
+    def broken(exe, cwd=None):
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad byte")
+
+    monkeypatch.setattr(vivado_utils, "get_vivado_version", broken)
+    runner.run()
+    assert len(launches) == 1
+
+
+def test_runner_trusts_a_readable_version_over_the_path(tmp_path, monkeypatch, caplog):
+    """A 2026.2 executable under a 2025.2 directory builds without a warning."""
+    script = _qualified_project(tmp_path, "2026.2")
+    runner, launches = _preflight_runner(
+        tmp_path, monkeypatch, script, "2026.2", path="/tools/Xilinx/2025.2/Vivado"
+    )
+    with caplog.at_level(logging.WARNING):
+        runner.run()
+    assert len(launches) == 1
+    assert "install path suggests" not in caplog.text
+
+
+@pytest.mark.parametrize("relative_output", [False, True])
+def test_runner_probes_a_relative_vivado_from_the_output_dir(
+    tmp_path, monkeypatch, relative_output
+):
+    """The launcher runs Vivado with cwd=output_dir; probe the same file."""
+    script = _qualified_project(tmp_path, "2026.2")
+    runner, _ = _preflight_runner(
+        tmp_path, monkeypatch, script, "2026.2", path="rel/Vivado"
+    )
+    if relative_output:
+        monkeypatch.chdir(tmp_path.parent)
+        runner.output_dir = Path(tmp_path.name)
+    probed, launched = [], []
+    monkeypatch.setattr(
+        vivado_utils,
+        "get_vivado_version",
+        lambda exe, cwd=None: probed.append((exe, cwd)) or "2026.2",
+    )
+    monkeypatch.setattr(
+        vivado_error_reporter,
+        "run_vivado_with_error_reporting",
+        lambda tcl, out, exe, **k: launched.append((exe, out))
+        or SimpleNamespace(exit_code=0, timed_out=False),
+    )
+    runner.run()
+    rel = str(Path("rel") / "Vivado" / "bin" / "vivado")
+    assert probed == [(rel, tmp_path.resolve())]
+    # The launcher resolves output_dir for cwd and passes the path unchanged.
+    [(exe, out)] = launched
+    assert Path(probed[0][1]) / probed[0][0] == Path(out).resolve() / exe

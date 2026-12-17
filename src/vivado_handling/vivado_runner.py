@@ -6,10 +6,12 @@ A streamlined class that handles Vivado execution with minimal overhead,
 designed to replace the complex container-based approach.
 """
 
+import json
 import logging
 import os
 import shlex
 import stat
+import typing
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -38,6 +40,9 @@ from .vivado_diagnostics import (
     VivadoDiagnostics,
     build_vivado_diagnostics,
 )
+
+if typing.TYPE_CHECKING:
+    from .build_evidence import BuildInputManifest
 
 
 class VivadoIntegrationError(Exception):
@@ -244,6 +249,8 @@ class VivadoRunner:
             ) from e
 
         manifest = verify_build_manifest(Path(build_tcl))
+        # After integrate_pcileech_build archived earlier results, before launch.
+        self._preflight_startup_vivado_version(Path(build_tcl).parent, manifest)
         result = run_vivado_with_error_reporting(
             build_tcl,
             self.output_dir,
@@ -476,6 +483,68 @@ class VivadoRunner:
         error = BitstreamOutputError(message, problem="missing")
         error.vivado_diagnostics = diagnostics
         return error
+
+    def _preflight_startup_vivado_version(
+        self, build_dir: Path, manifest: "BuildInputManifest"
+    ) -> None:
+        """Refuse a known-older Vivado for a startup-qualified donor up front.
+
+        Advisory: the Tcl guard inside Vivado stays authoritative. Only this
+        build's manifest decides whether the policy applies, and only the
+        executable's own reported version can refuse; an unknown version, or
+        one guessed from the install path, is left to the Tcl guard.
+        """
+        from .requester_plan import POLICY_JSON
+        from .requester_qualification import (
+            parse_vivado_version,
+            startup_vivado_version_error,
+        )
+        from .vivado_utils import get_vivado_version
+
+        if not any(item.path == POLICY_JSON for item in manifest.artifacts):
+            return
+        try:
+            policy = json.loads((build_dir / POLICY_JSON).read_text("utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(policy, dict) or not policy.get("startup_qualification"):
+            return
+        # Probe the executable the launcher runs, from where it runs it: it
+        # passes the path unchanged with cwd=output_dir.resolve(), and a
+        # relative path resolves against that cwd.
+        try:
+            version = get_vivado_version(
+                self.vivado_executable, cwd=Path(self.output_dir).resolve()
+            )
+        except Exception:  # noqa: BLE001 - an unreadable probe is "unknown"
+            version = "unknown"
+        error = startup_vivado_version_error(version)
+        if error is not None:
+            log_error_safe(self.logger, error, prefix=self.prefix)
+            refusal = VivadoIntegrationError(error)
+            # What the Tcl guard's failure would report, minus an exit code:
+            # Vivado never ran.
+            refusal.vivado_diagnostics = VivadoDiagnostics(
+                last_step="gate",
+                gate="requester",
+                gate_message=error,
+                part=manifest.part,
+                jobs=self.vivado_jobs,
+            )
+            raise refusal
+        if parse_vivado_version(version) is not None:
+            return
+        if startup_vivado_version_error(self.vivado_version) is not None:
+            log_warning_safe(
+                self.logger,
+                safe_format(
+                    "Could not read the Vivado version from the executable; "
+                    "its install path suggests {version}. If so, the build "
+                    "will stop: this donor needs Vivado 2026.1 or newer.",
+                    version=self.vivado_version,
+                ),
+                prefix=self.prefix,
+            )
 
     def _report_unpublished_build(self, error: BuildPublishError) -> None:
         """Say what Vivado left behind and why it is not a qualified result."""

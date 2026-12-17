@@ -9,6 +9,7 @@ from typing import Iterable
 from pydantic import BaseModel, ConfigDict
 
 from ..device_clone.requester_tracking import (
+    MIN_STARTUP_VIVADO,
     STARTUP_TARGETS,
     startup_qualification_for,
 )
@@ -57,7 +58,21 @@ for item in records:
 PORTABLE_PUBLISH_RESULT = (
     PORTABLE_INPUT_CHECK
     + f"\nknown_startup_qualifications = {_STARTUP_QUALIFICATIONS!r}\n"
+    + f"min_startup_vivado = {MIN_STARTUP_VIVADO!r}\n"
     + """
+import re
+
+
+def vivado_at_least(version, minimum):
+    # 2026.1, 2026.1.1 and 2026.2 parse; anything else fails closed.
+    if not isinstance(version, str):
+        return False
+    if not re.fullmatch(r"[0-9]+(?:\\.[0-9]+)+", version):
+        return False
+    return (tuple(int(p) for p in version.split("."))
+            >= tuple(int(p) for p in minimum.split(".")))
+
+
 images = list((root / "output").glob("*.bit"))
 if len(images) != 1 or images[0].stat().st_size == 0:
     raise SystemExit("Expected one nonempty qualified bitstream")
@@ -105,7 +120,7 @@ if any(item["path"] == "requester_policy.json" for item in records):
                 or resolved["clk_pcie_hz"] != 62500000
                 or resolved["trim_tlp_digest"] is not False
                 or contract.get("part") != known[1]
-                or record["tool_version"] != "2026.1"):
+                or not vivado_at_least(record["tool_version"], min_startup_vivado)):
             raise SystemExit("Requester plan is outside startup qualification scope")
     if initial != target and not (
             initial is False and target is True
