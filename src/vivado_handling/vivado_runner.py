@@ -521,7 +521,17 @@ class VivadoRunner:
         error = startup_vivado_version_error(version)
         if error is not None:
             log_error_safe(self.logger, error, prefix=self.prefix)
-            raise VivadoIntegrationError(error)
+            refusal = VivadoIntegrationError(error)
+            # What the Tcl guard's failure would report, minus an exit code:
+            # Vivado never ran.
+            refusal.vivado_diagnostics = VivadoDiagnostics(
+                last_step="gate",
+                gate="requester",
+                gate_message=error,
+                part=manifest.part,
+                jobs=self.vivado_jobs,
+            )
+            raise refusal
         if parse_vivado_version(version) is not None:
             return
         if startup_vivado_version_error(self.vivado_version) is not None:

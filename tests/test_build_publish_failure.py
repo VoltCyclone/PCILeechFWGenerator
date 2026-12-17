@@ -837,6 +837,25 @@ def test_runner_refuses_older_vivado_before_launch(tmp_path, monkeypatch, versio
     assert launches == []
 
 
+def test_preflight_refusal_carries_requester_gate_diagnostics(tmp_path, monkeypatch):
+    """Telemetry gets the gate and part, and no exit code from a Vivado never run."""
+    script = _qualified_project(tmp_path, "2026.1")
+    runner, launches = _preflight_runner(tmp_path, monkeypatch, script, "2025.2")
+    with pytest.raises(vivado_runner.VivadoIntegrationError) as caught:
+        runner.run()
+    assert launches == []
+    diagnostics = caught.value.vivado_diagnostics
+    assert diagnostics.gate == "requester"
+    assert diagnostics.gate_message == str(caught.value)
+    assert diagnostics.part == "xc7a100tfgg484-1"
+    assert diagnostics.exit_code is None
+    report = telemetry.build_report(caught.value)["vivado"]
+    assert report["gate"] == "requester"
+    assert report["part"] == "xc7a100tfgg484-1"
+    assert report["exit_code"] is None
+    assert report["last_step"] == "gate"
+
+
 @pytest.mark.parametrize("version", ["2026.1", "2026.1.1", "2026.2", "unknown"])
 def test_runner_launches_newer_or_unknown_vivado(tmp_path, monkeypatch, version):
     """Unknown passes here: the Tcl guard inside Vivado stays authoritative."""
