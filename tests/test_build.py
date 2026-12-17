@@ -542,7 +542,20 @@ def test_msix_manager_init_default_logger(valid_bdf):
     assert manager.logger is not None
 
 
-def test_msix_manager_preload_data_success(valid_bdf, mock_logger):
+@pytest.fixture
+def live_preload_env(monkeypatch):
+    """Clear offline-mode settings so preload_data() takes the live sysfs path."""
+    for name in (
+        "DEVICE_CONTEXT_PATH",
+        "PCILEECH_DISABLE_VFIO",
+        "PCILEECH_HOST_CONTEXT_ONLY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_msix_manager_preload_data_success(
+    valid_bdf, mock_logger, live_preload_env
+):
     """Test MSIXManager.preload_data() success case."""
     manager = MSIXManager(valid_bdf, mock_logger)
 
@@ -586,7 +599,9 @@ def test_msix_manager_preload_data_no_config_space(valid_bdf, mock_logger):
         assert result.config_space_bytes is None
 
 
-def test_msix_manager_preload_data_no_msix(valid_bdf, mock_logger):
+def test_msix_manager_preload_data_no_msix(
+    valid_bdf, mock_logger, live_preload_env
+):
     """Test MSIXManager.preload_data() when no MSI-X capability is found."""
     manager = MSIXManager(valid_bdf, mock_logger)
 
@@ -614,7 +629,9 @@ def test_msix_manager_preload_data_no_msix(valid_bdf, mock_logger):
         assert result.config_space_bytes is None
 
 
-def test_msix_manager_preload_data_exception(valid_bdf, mock_logger):
+def test_msix_manager_preload_data_exception(
+    valid_bdf, mock_logger, live_preload_env
+):
     """Test MSIXManager.preload_data() when an exception occurs."""
     manager = MSIXManager(valid_bdf, mock_logger)
 
