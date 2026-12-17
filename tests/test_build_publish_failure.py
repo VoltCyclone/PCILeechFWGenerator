@@ -15,7 +15,9 @@ from pcileechfwgenerator.exceptions import (
     BuildPublishError,
     VivadoIntegrationError,
 )
-from pcileechfwgenerator.vivado_handling import build_evidence
+from pcileechfwgenerator.vivado_handling import (
+    build_evidence,
+)
 from pcileechfwgenerator.vivado_handling import pcileech_build_integration as pbi
 from pcileechfwgenerator.vivado_handling import (
     vivado_error_reporter,
@@ -25,6 +27,9 @@ from pcileechfwgenerator.vivado_handling import (
 from pcileechfwgenerator.vivado_handling.build_evidence import (
     record_build_success,
     write_build_manifest,
+)
+from pcileechfwgenerator.vivado_handling.requester_qualification import (
+    unqualified_vivado_message,
 )
 from pcileechfwgenerator.vivado_handling.vivado_diagnostics import VivadoDiagnostics
 
@@ -379,9 +384,7 @@ def test_clean_exit_without_bitstream_names_the_vivado_error(
     result = _clean_exit(
         tmp_path,
         "Command: generate_target",
-        "ERROR: Unqualified requester Vivado version 2023.2: this donor's "
-        "completion-timeout capability needs the startup controller qualified "
-        "on Vivado 2026.1. Build with Vivado 2026.1.",
+        "ERROR: " + unqualified_vivado_message("2023.2"),
     )
     monkeypatch.setattr(
         vivado_error_reporter, "run_vivado_with_error_reporting", lambda *a, **k: result
