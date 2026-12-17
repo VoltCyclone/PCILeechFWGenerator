@@ -273,3 +273,30 @@ def test_vivado_stage_refuses_unwritable_output(tmp_path, monkeypatch, logged):
         pcileech.run_host_vivado(args)
     runner.assert_not_called()
     assert str(output) in logged[0]
+
+
+def test_symlinked_default_output_gets_no_chown(tmp_path, monkeypatch, logged):
+    capture = _capture(tmp_path / "capture")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (capture / "output").symlink_to(shared)
+    monkeypatch.setattr(pcileech.os, "access", lambda path, mode: False)
+    _owned_by_root(monkeypatch, shared)
+
+    _fail(SimpleNamespace(datastore=str(capture)))
+
+    (message,) = logged
+    assert "chown" not in message
+    assert "--output <directory>" in message
+
+
+def test_container_stage_leaves_the_write_check_to_the_container(
+    tmp_path, monkeypatch, logged
+):
+    output = _capture(tmp_path / "capture") / "output"
+    output.mkdir()
+    monkeypatch.setattr(pcileech.os, "access", lambda path, mode: False)
+    args = SimpleNamespace(datastore=str(tmp_path / "capture"))
+
+    assert pcileech.ensure_output_directory(args, check_access=False) == output
+    assert logged == []

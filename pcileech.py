@@ -602,8 +602,14 @@ def build_output_directory(args: argparse.Namespace) -> Path:
     )
 
 
-def ensure_output_directory(args: argparse.Namespace) -> Path:
-    """Create the artifact directory, or explain how to make it writable."""
+def ensure_output_directory(
+    args: argparse.Namespace, check_access: bool = True
+) -> Path:
+    """Create the artifact directory, or explain how to make it writable.
+
+    ``check_access=False`` skips the host write check for a container stage,
+    whose writer may be a remapped UID the host user is not.
+    """
     output_dir = build_output_directory(args)
     try:
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -611,7 +617,8 @@ def ensure_output_directory(args: argparse.Namespace) -> Path:
         if error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
             raise
         raise_unwritable_output(output_dir, args, error.errno == errno.EROFS)
-    require_writable_output(output_dir, args)
+    if check_access:
+        require_writable_output(output_dir, args)
     return output_dir
 
 
@@ -680,7 +687,12 @@ def raise_unwritable_output(
             fixes.append(f"make it writable: chmod u+wx {quoted}")
         elif is_capture and blocker == datastore:
             fixes.append(f"take ownership: sudo chown $(id -u):$(id -g) {quoted}")
-        elif is_capture and blocker == output_dir and not explicit_output:
+        elif (
+            is_capture
+            and blocker == output_dir
+            and not explicit_output
+            and not (datastore / "output").is_symlink()
+        ):
             fixes.append(f"take ownership: sudo chown -R $(id -u):$(id -g) {quoted}")
         if note:
             fixes.append("run this build with sudo, the same way as the earlier run")
@@ -1650,7 +1662,7 @@ def run_container_templating(args):
 
     logger = get_logger(__name__)
     datastore = Path(getattr(args, "datastore", "pcileech_datastore")).resolve()
-    output_dir = ensure_output_directory(args)
+    output_dir = ensure_output_directory(args, check_access=False)
 
     # Determine execution mode
     mode = getattr(args, "container_mode", "auto")
