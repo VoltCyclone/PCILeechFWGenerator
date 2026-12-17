@@ -1,5 +1,6 @@
 """A refused post-build publication is diagnosable and never looks published."""
 
+import io
 import json
 import logging
 from types import SimpleNamespace
@@ -298,14 +299,16 @@ def _refuse_publish(monkeypatch):
     monkeypatch.setattr(vivado_runner, "record_build_success", publish)
 
 
-def _clean_exit(tmp_path, *lines):
+def _clean_exit(tmp_path, *lines, copied=False):
     """A Vivado result with exit status 0 and these batch-log lines."""
     log = tmp_path / "vivado_build.log"
     log.write_text("".join(f"{line}\n" for line in lines))
     errors, warnings = vivado_error_reporter.VivadoErrorParser().parse_output(
         log.read_text()
     )
-    return vivado_error_reporter.VivadoRunResult(0, errors, warnings, started_at_ns=0)
+    return vivado_error_reporter.VivadoRunResult(
+        0, errors, warnings, started_at_ns=0, reported_bitstream_copy=copied
+    )
 
 
 def test_publish_refuses_two_bitstreams(tmp_path):
@@ -418,8 +421,10 @@ def test_bitstream_removed_after_a_completed_run_is_not_blamed_on_vivado(
     runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
     result = _clean_exit(
         tmp_path,
+        "ERROR: [IP_Flow 19-3461] Value '0x10EE' is out of the range",
         "Build completed successfully!",
         "Bitstream location: ./output/pcileech_top.bit",
+        copied=True,
     )
     monkeypatch.setattr(
         vivado_error_reporter, "run_vivado_with_error_reporting", lambda *a, **k: result
@@ -435,6 +440,69 @@ def test_bitstream_removed_after_a_completed_run_is_not_blamed_on_vivado(
         "reported copying one there, so something moved or deleted it after "
         "the build, such as another build using the same output directory"
     )
+
+
+def test_copy_message_in_a_shared_log_does_not_hide_this_runs_error(
+    tmp_path, monkeypatch
+):
+    """Only this process's stdout says whether it copied a bitstream."""
+    script = _project(tmp_path, bitstream=False)
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    result = _clean_exit(
+        tmp_path,
+        "ERROR: Unqualified requester Vivado version 2023.2: build with 2026.1",
+        "Build completed successfully!",
+    )
+    monkeypatch.setattr(
+        vivado_error_reporter, "run_vivado_with_error_reporting", lambda *a, **k: result
+    )
+    _refuse_publish(monkeypatch)
+
+    with pytest.raises(BitstreamOutputError) as caught:
+        runner.run()
+
+    assert "the requester gate stopped the build" in str(caught.value)
+    assert "moved or deleted" not in str(caught.value)
+
+
+def test_monitor_notes_the_copy_message_on_stdout():
+    class Process:
+        stdout = io.StringIO(
+            '# puts "Build completed successfully!"\n' "Build completed successfully!\n"
+        )
+
+    reporter = vivado_error_reporter.VivadoErrorReporter(use_colors=False)
+    reporter.monitor_vivado_process(Process(), poll=lambda: 0)
+    assert reporter.bitstream_copied is True
+
+    echoed_only = vivado_error_reporter.VivadoErrorReporter(use_colors=False)
+    Process.stdout = io.StringIO('# puts "Build completed successfully!"\n')
+    echoed_only.monitor_vivado_process(Process(), poll=lambda: 0)
+    assert echoed_only.bitstream_copied is False
+
+
+def test_unreadable_bitstream_is_not_reported_missing(tmp_path, monkeypatch, caplog):
+    script = _project(tmp_path)
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    _refuse_publish(monkeypatch)
+
+    class Unreadable(type(tmp_path)):
+        def stat(self, *args, **kwargs):
+            raise PermissionError(13, "Permission denied")
+
+    image = Unreadable(tmp_path / "output" / "pcileech_top.bit")
+    monkeypatch.setattr(vivado_runner, "bitstream_candidates", lambda root: (image,))
+
+    with caplog.at_level(logging.INFO), pytest.raises(BitstreamOutputError) as caught:
+        runner.run()
+
+    assert caught.value.problem == "unreadable"
+    assert caught.value.bitstreams == (image,)
+    assert str(caught.value) == (
+        "Vivado exited with status 0 but the bitstream in output/ cannot be "
+        "inspected: Permission denied"
+    )
+    assert str(image) in caplog.text and "permissions" in caplog.text
 
 
 def test_bitstream_vanishing_during_the_check_is_reported_missing(

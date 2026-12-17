@@ -8,7 +8,6 @@ designed to replace the complex container-based approach.
 
 import logging
 import os
-import re
 import shlex
 import stat
 from pathlib import Path
@@ -322,9 +321,27 @@ class VivadoRunner:
         if len(images) == 1:
             try:
                 image_stat = images[0].stat()
-            except OSError:
+            except FileNotFoundError:
                 # Moved or deleted since the listing: report it as missing.
                 images = ()
+            except OSError as exc:
+                log_error_safe(
+                    self.logger,
+                    "Cannot inspect the bitstream at {path}: {error}. Check "
+                    "its permissions and the disk, then rebuild.",
+                    prefix=self.prefix,
+                    path=str(images[0]),
+                    error=str(exc),
+                )
+                raise BitstreamOutputError(
+                    safe_format(
+                        "Vivado exited with status 0 but the bitstream in "
+                        "output/ cannot be inspected: {reason}",
+                        reason=exc.strerror or type(exc).__name__,
+                    ),
+                    problem="unreadable",
+                    bitstreams=images,
+                ) from None
         if image_stat and stat.S_ISREG(image_stat.st_mode) and image_stat.st_size:
             return
         published = build_dir / "output"
@@ -396,7 +413,9 @@ class VivadoRunner:
                 part=manifest.part,
                 jobs=self.vivado_jobs,
             )
-        if self._log_reports_bitstream_copy(result):
+        # This process's own stdout, so a log shared with another run cannot
+        # supply it. Any ERROR lines in a run that got this far were non-fatal.
+        if getattr(result, "reported_bitstream_copy", False) is True:
             cause = (
                 "Vivado reported copying one there, so something moved or "
                 "deleted it after the build, such as another build using the "
@@ -443,18 +462,6 @@ class VivadoRunner:
         error = BitstreamOutputError(message, problem="missing")
         error.vivado_diagnostics = diagnostics
         return error
-
-    def _log_reports_bitstream_copy(self, result) -> bool:
-        """Whether this run's batch log has the script's post-copy message."""
-        log = self.output_dir / "vivado_build.log"
-        started = getattr(result, "started_at_ns", None)
-        try:
-            if started is None or log.stat().st_mtime_ns < started:
-                return False
-            text = log.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return False
-        return re.search(r"^Build completed successfully!$", text, re.M) is not None
 
     def _report_unpublished_build(self, error: BuildPublishError) -> None:
         """Say what Vivado left behind and why it is not a qualified result."""

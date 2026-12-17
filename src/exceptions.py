@@ -203,7 +203,8 @@ class BuildPublishError(VivadoIntegrationError):
 class BitstreamOutputError(VivadoIntegrationError):
     """Vivado exited 0, but ``output/`` does not hold exactly one nonempty image.
 
-    ``problem`` is ``"missing"``, ``"multiple"`` or ``"empty"``. Raised before
+    ``problem`` is ``"missing"``, ``"multiple"``, ``"empty"`` or
+    ``"unreadable"``. Raised before
     post-build verification so the user sees why, not the verifier's generic
     refusal. ``bitstreams`` lists the ``*.bit`` entries that were found.
     """

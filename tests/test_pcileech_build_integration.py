@@ -33,6 +33,9 @@ from pcileechfwgenerator.vivado_handling.pcileech_build_integration import (
     integrate_pcileech_build,
     sha256_file,
 )
+from pcileechfwgenerator.vivado_handling.vivado_error_reporter import (
+    BITSTREAM_COPIED_MARKER,
+)
 
 from tests.test_msix_artifact_staging import (
     _HAVE_BOARD,
@@ -464,6 +467,10 @@ def test_rerun_archives_the_previous_bitstream_before_vivado(staged):
     assert integ.create_unified_build_script(BOARD) == script
 
     assert bitstream_candidates(script.parent) == ()
+    # The runner tells a moved image from an early stop by this line.
+    text = script.read_text()
+    marker = f'puts "{BITSTREAM_COPIED_MARKER}"'
+    assert text.index("file copy -force $BITSTREAM_FILE") < text.index(marker)
     archives = list(script.parent.glob("previous-output-*"))
     assert len(archives) == 1
     assert (archives[0] / "pcileech_top.bit").read_bytes() == b"previous image"
