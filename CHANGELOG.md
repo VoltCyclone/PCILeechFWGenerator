@@ -7,11 +7,28 @@ from conventional-commit messages by git-cliff.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.24.12] - 2026-12-17
+
+### Bug Fixes
+
+- Accept Vivado 2026.1 or newer for the requester startup controller ([#754](https://github.com/voltcyclone/PCILeechFWGenerator/pull/754)) (e7ff1b4)
+- Stop early with one clear message on Windows, macOS and WSL ([#752](https://github.com/voltcyclone/PCILeechFWGenerator/pull/752)) (820b517)
+- Say why a Vivado run left no usable bitstream ([#753](https://github.com/voltcyclone/PCILeechFWGenerator/pull/753)) (d3e6d21)
+- Explain a non-writable build output directory instead of a raw PermissionError ([#751](https://github.com/voltcyclone/PCILeechFWGenerator/pull/751)) (6be2565)
+
+### Tests
+
+- Stub the configured capture in the MSI-X live-preload tests ([#750](https://github.com/voltcyclone/PCILeechFWGenerator/pull/750)) (c69dd3d)
+
 ## [0.24.11] - 2026-12-12
 
 ### Bug Fixes
 
 - Clone the donor DSN, MSI shape and power-on AER state ([#745](https://github.com/voltcyclone/PCILeechFWGenerator/pull/745)) (4926231)
+
+### Documentation
+
+- Release v0.24.11 *(changelog)* (0b475f6)
 
 ## [0.24.10] - 2026-12-12
 
