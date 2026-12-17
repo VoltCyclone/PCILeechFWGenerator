@@ -1,8 +1,10 @@
 """A refused post-build publication is diagnosable and never looks published."""
 
+import copy
 import io
 import json
 import logging
+import pickle
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,6 +22,7 @@ from pcileechfwgenerator.vivado_handling.build_evidence import (
     record_build_success,
     write_build_manifest,
 )
+from pcileechfwgenerator.vivado_handling.vivado_diagnostics import VivadoDiagnostics
 
 
 def _project(tmp_path, *, bitstream=True, tool_version=True):
@@ -302,7 +305,7 @@ def _refuse_publish(monkeypatch):
 
 
 def _clean_exit(tmp_path, *lines, copied=False):
-    """A Vivado result with exit status 0 and these batch-log lines."""
+    """Return a Vivado result with exit status 0 and these batch-log lines."""
     log = tmp_path / "vivado_build.log"
     log.write_text("".join(f"{line}\n" for line in lines))
     errors, warnings = vivado_error_reporter.VivadoErrorParser().parse_output(
@@ -314,6 +317,7 @@ def _clean_exit(tmp_path, *lines, copied=False):
 
 
 def test_publish_refuses_two_bitstreams(tmp_path):
+    """The publish script refuses an output/ holding two images."""
     script = _project(tmp_path)
     (tmp_path / "output" / "old_top.bit").write_bytes(b"older image")
     with pytest.raises(BuildPublishError) as caught:
@@ -323,6 +327,7 @@ def test_publish_refuses_two_bitstreams(tmp_path):
 
 
 def test_publish_refuses_an_empty_bitstream(tmp_path):
+    """The publish script refuses a zero-byte image."""
     script = _project(tmp_path, bitstream=False)
     (tmp_path / "output" / "pcileech_top.bit").write_bytes(b"")
     with pytest.raises(BuildPublishError) as caught:
@@ -334,6 +339,7 @@ def test_publish_refuses_an_empty_bitstream(tmp_path):
 def test_clean_exit_without_bitstream_names_the_vivado_error(
     tmp_path, monkeypatch, caplog
 ):
+    """A gate that stopped the build is named instead of the verifier's refusal."""
     script = _project(tmp_path, bitstream=False)
     runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
     result = _clean_exit(
@@ -376,6 +382,7 @@ def test_clean_exit_without_bitstream_names_the_vivado_error(
 def test_clean_exit_without_bitstream_reports_the_first_tool_error(
     tmp_path, monkeypatch
 ):
+    """With no gate, the first Vivado error and its step explain the missing image."""
     script = _project(tmp_path, bitstream=False)
     runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
     result = _clean_exit(
@@ -399,6 +406,7 @@ def test_clean_exit_without_bitstream_reports_the_first_tool_error(
 
 
 def test_clean_exit_without_bitstream_or_logged_error(tmp_path, monkeypatch, caplog):
+    """With nothing logged, the build script is said to have stopped early."""
     script = _project(tmp_path, bitstream=False)
     runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
     _refuse_publish(monkeypatch)
@@ -419,6 +427,7 @@ def test_clean_exit_without_bitstream_or_logged_error(tmp_path, monkeypatch, cap
 def test_bitstream_removed_after_a_completed_run_is_not_blamed_on_vivado(
     tmp_path, monkeypatch
 ):
+    """An image Vivado reported copying, then lost, is not blamed on a tool error."""
     script = _project(tmp_path, bitstream=False)
     runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
     result = _clean_exit(
@@ -468,6 +477,8 @@ def test_copy_message_in_a_shared_log_does_not_hide_this_runs_error(
 
 
 def test_monitor_notes_the_copy_message_on_stdout():
+    """Only the printed copy message counts, not Vivado's echo of the command."""
+
     class Process:
         stdout = io.StringIO(
             '# puts "Build completed successfully!"\n' "Build completed successfully!\n"
@@ -484,6 +495,7 @@ def test_monitor_notes_the_copy_message_on_stdout():
 
 
 def test_unreadable_bitstream_is_not_reported_missing(tmp_path, monkeypatch, caplog):
+    """An image that cannot be stat'ed is reported unreadable, not missing."""
     script = _project(tmp_path)
     runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
     _refuse_publish(monkeypatch)
@@ -508,6 +520,7 @@ def test_unreadable_bitstream_is_not_reported_missing(tmp_path, monkeypatch, cap
 
 
 def test_unlistable_output_directory_is_not_reported_missing(tmp_path, monkeypatch):
+    """An output/ that cannot be listed is reported unreadable, not missing."""
     script = _project(tmp_path)
     runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
     _refuse_publish(monkeypatch)
@@ -531,6 +544,7 @@ def test_unlistable_output_directory_is_not_reported_missing(tmp_path, monkeypat
 def test_bitstream_vanishing_during_the_check_is_reported_missing(
     tmp_path, monkeypatch
 ):
+    """An image deleted between listing and stat is reported missing."""
     script = _project(tmp_path)
     runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
     _refuse_publish(monkeypatch)
@@ -545,6 +559,7 @@ def test_bitstream_vanishing_during_the_check_is_reported_missing(
 
 
 def test_leftover_bitstreams_are_listed_and_refused(tmp_path, monkeypatch, caplog):
+    """Extra images are logged by path and refused, and none are deleted."""
     script = _project(tmp_path)
     leftover = tmp_path / "output" / "other_build.bit"
     leftover.write_bytes(b"someone else's image")
@@ -572,6 +587,7 @@ def test_leftover_bitstreams_are_listed_and_refused(tmp_path, monkeypatch, caplo
 
 
 def test_empty_bitstream_is_refused(tmp_path, monkeypatch, caplog):
+    """A zero-byte image is refused before post-build verification."""
     script = _project(tmp_path, bitstream=False)
     image = tmp_path / "output" / "pcileech_top.bit"
     image.write_bytes(b"")
@@ -588,6 +604,7 @@ def test_empty_bitstream_is_refused(tmp_path, monkeypatch, caplog):
 
 
 def test_one_good_bitstream_still_goes_through_publication(tmp_path, monkeypatch):
+    """A single nonempty image still reaches post-build verification."""
     script = _project(tmp_path)
     runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
     published = []
@@ -597,3 +614,17 @@ def test_one_good_bitstream_still_goes_through_publication(tmp_path, monkeypatch
     runner.run()
 
     assert published == [script]
+
+
+def test_bitstream_output_error_survives_pickle_and_copy():
+    """Every field comes back, so the error crosses process boundaries intact."""
+    image = Path("output/pcileech_top.bit")
+    error = BitstreamOutputError("two images", problem="multiple", bitstreams=[image])
+    error.vivado_diagnostics = VivadoDiagnostics(exit_code=0, gate="requester")
+
+    for clone in (pickle.loads(pickle.dumps(error)), copy.copy(error)):
+        assert type(clone) is BitstreamOutputError
+        assert str(clone) == "two images"
+        assert clone.problem == "multiple"
+        assert clone.bitstreams == (image,)
+        assert clone.vivado_diagnostics == error.vivado_diagnostics

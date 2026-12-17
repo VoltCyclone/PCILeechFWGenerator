@@ -209,10 +209,16 @@ class BitstreamOutputError(VivadoIntegrationError):
     refusal. ``bitstreams`` lists the ``*.bit`` entries that were found.
     """
 
-    def __init__(self, message: str, *, problem: str, bitstreams: tuple = ()):
-        super().__init__(message)
+    def __init__(self, message: str, problem: str, bitstreams: tuple = ()):
+        """Keep every argument in ``args`` so pickle and copy rebuild it."""
+        bitstreams = tuple(bitstreams)
+        super().__init__(message, problem, bitstreams)
         self.problem = problem
-        self.bitstreams = tuple(bitstreams)
+        self.bitstreams = bitstreams
+
+    def __str__(self) -> str:
+        """Show the message alone, not the whole ``args`` tuple."""
+        return str(self.args[0])
 
 
 
