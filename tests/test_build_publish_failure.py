@@ -896,17 +896,33 @@ def test_runner_trusts_a_readable_version_over_the_path(tmp_path, monkeypatch, c
     assert "install path suggests" not in caplog.text
 
 
-def test_runner_probes_a_relative_vivado_from_the_output_dir(tmp_path, monkeypatch):
+@pytest.mark.parametrize("relative_output", [False, True])
+def test_runner_probes_a_relative_vivado_from_the_output_dir(
+    tmp_path, monkeypatch, relative_output
+):
     """The launcher runs Vivado with cwd=output_dir; probe the same file."""
     script = _qualified_project(tmp_path, "2026.2")
     runner, _ = _preflight_runner(
         tmp_path, monkeypatch, script, "2026.2", path="rel/Vivado"
     )
-    probed = []
+    if relative_output:
+        monkeypatch.chdir(tmp_path.parent)
+        runner.output_dir = Path(tmp_path.name)
+    probed, launched = [], []
     monkeypatch.setattr(
         vivado_utils,
         "get_vivado_version",
         lambda exe, cwd=None: probed.append((exe, cwd)) or "2026.2",
     )
+    monkeypatch.setattr(
+        vivado_error_reporter,
+        "run_vivado_with_error_reporting",
+        lambda tcl, out, exe, **k: launched.append((exe, out))
+        or SimpleNamespace(exit_code=0, timed_out=False),
+    )
     runner.run()
-    assert probed == [(str(tmp_path / "rel" / "Vivado" / "bin" / "vivado"), tmp_path)]
+    rel = str(Path("rel") / "Vivado" / "bin" / "vivado")
+    assert probed == [(rel, tmp_path.resolve())]
+    # The launcher resolves output_dir for cwd and passes the path unchanged.
+    [(exe, out)] = launched
+    assert Path(probed[0][1]) / probed[0][0] == Path(out).resolve() / exe
