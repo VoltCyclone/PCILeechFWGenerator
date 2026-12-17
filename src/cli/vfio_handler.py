@@ -1,7 +1,6 @@
 """VFIO handler for PCI device management."""
 
 import errno
-import fcntl
 import logging
 import os
 import time
@@ -9,6 +8,11 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    import fcntl
+except ImportError:  # Windows. VFIO is Linux-only; the CLI refuses to run there.
+    fcntl = None  # type: ignore[assignment]
 
 from pcileechfwgenerator.exceptions import (
     VFIOBindError,

@@ -4,12 +4,16 @@
 from __future__ import annotations
 
 import ctypes
-import fcntl
 import logging
 import os
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Any, Dict, Optional, Tuple, TypedDict, Union, cast
+
+try:
+    import fcntl
+except ImportError:  # Windows. VFIO is Linux-only; the CLI refuses to run there.
+    fcntl = None  # type: ignore[assignment]
 
 from pcileechfwgenerator.cli.vfio_constants import (
     VFIO_DEVICE_GET_REGION_INFO,

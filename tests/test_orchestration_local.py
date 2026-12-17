@@ -105,7 +105,7 @@ def test_local_build_capture_destination(tmp_path, monkeypatch, fail_on, datasto
     else:
         datastore = tmp_path / "pcileech_datastore"
     monkeypatch.setattr(sys, "argv", argv)
-    monkeypatch.setattr(pcileech.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(pcileech, "unsupported_platform_message", lambda command: None)
     monkeypatch.setattr(pcileech, "check_sudo", lambda: True)
     monkeypatch.setattr(pcileech, "check_vfio_requirements", lambda: True)
     monkeypatch.setattr(pcileech, "get_available_boards", lambda: [board])

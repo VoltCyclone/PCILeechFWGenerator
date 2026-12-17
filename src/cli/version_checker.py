@@ -39,7 +39,18 @@ CHECK_INTERVAL = timedelta(hours=24)
 REQUEST_TIMEOUT = 2.5
 CACHE_NAME = "version_check.json"
 LOCK_NAME = ".version_check.lock"
-_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+# The cache is only touched through these flags and dir_fd calls, which stop a
+# root process from following a symlink planted in the user's cache path.
+# Without them (Windows) there is no cache: no cached notice and no background
+# refresh, rather than opening the files without that protection.
+CACHE_SUPPORTED = (
+    all(
+        hasattr(os, flag)
+        for flag in ("O_NOFOLLOW", "O_NONBLOCK", "O_DIRECTORY", "O_CLOEXEC")
+    )
+    and os.open in os.supports_dir_fd
+)
+_DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
 CONTAINER_MARKERS = (Path("/run/.containerenv"), Path("/.dockerenv"))
 
 
@@ -163,6 +174,8 @@ def _cache_path() -> Path:
 
 def _load_cache(path: Path) -> dict | None:
     """Read the cache file without blocking or following a symlink."""
+    if not CACHE_SUPPORTED:
+        return None
     try:
         # O_NONBLOCK so a FIFO can't block; fstat on the open file decides.
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -314,6 +327,8 @@ def fetch_latest_version() -> str | None:
 
 
 def _refresh_cache(path: Path) -> None:
+    if not CACHE_SUPPORTED:
+        return
     try:
         import fcntl
 
@@ -353,7 +368,7 @@ def _finish_refresh(thread: threading.Thread) -> None:
 def refresh_in_background(*, skip: bool = False) -> threading.Thread | None:
     """Start a daemon refresh if the daily cache is missing or stale."""
     try:
-        if updates_suppressed(skip=skip):
+        if updates_suppressed(skip=skip) or not CACHE_SUPPORTED:
             return None
         path = _cache_path()
         if _cache_is_fresh(_read_cache(path)):
@@ -445,8 +460,10 @@ def _get_upgrade_command() -> str:
         # Root-owned venvs need sudo; a user's own venv must not get it,
         # or the upgrade leaves root-owned files behind. Skip sudo for a
         # plain root login, where it may not even be installed.
-        needs_sudo = prefix.stat().st_uid == 0 and (
-            os.geteuid() != 0 or bool(os.environ.get("SUDO_UID"))
+        needs_sudo = (
+            hasattr(os, "geteuid")
+            and prefix.stat().st_uid == 0
+            and (os.geteuid() != 0 or bool(os.environ.get("SUDO_UID")))
         )
     except OSError:
         needs_sudo = False
@@ -510,6 +527,9 @@ def report_update_status(*, skip: bool = False, wait: float = 4.0) -> None:
     try:
         if updates_suppressed(skip=skip):
             return
+        if not CACHE_SUPPORTED:
+            _report_uncached_status()
+            return
         thread = refresh_in_background(skip=skip)
         if thread is not None:
             thread.join(timeout=wait)
@@ -539,6 +559,27 @@ def report_update_status(*, skip: bool = False, wait: float = 4.0) -> None:
             )
     except Exception:
         pass
+
+
+def _report_uncached_status() -> None:
+    """Ask PyPI directly where there is no cache; the user ran ``version``."""
+    latest, current = fetch_latest_version(), get_installed_version()
+    if latest is None:
+        log_info_safe(
+            logger,
+            "Could not check PyPI for a newer release right now.",
+            prefix="VERSION",
+        )
+    elif is_newer_version(current, latest):
+        prompt_for_update(latest, current)
+    else:
+        log_info_safe(
+            logger,
+            "Up to date: the latest release is {latest} (you have {current}).",
+            prefix="VERSION",
+            latest=latest,
+            current=current,
+        )
 
 
 def check_for_updates(force: bool = False) -> tuple[str, bool] | None:

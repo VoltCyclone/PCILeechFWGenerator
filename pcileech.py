@@ -11,7 +11,6 @@ import errno
 import importlib
 import logging
 import os
-import platform
 import shutil
 import subprocess
 import sys
@@ -369,6 +368,9 @@ try:
         log_info_safe,
         log_warning_safe,
         safe_format,
+    )
+    from pcileechfwgenerator.utils.platform_support import (
+        unsupported_platform_message,
     )
     from pcileechfwgenerator.utils.validation_constants import KNOWN_DEVICE_TYPES
 except (ImportError, ModuleNotFoundError) as e:
@@ -1122,6 +1124,14 @@ def main():
         # Read by the host-collection observer, in-process or in children.
         os.environ["PCILEECH_MMIO_EXERCISE"] = "0"
 
+    # Before the requirements check, so nobody installs packages for a
+    # command that can't run here.
+    refusal = unsupported_platform_message(args.command)
+    if refusal is not None:
+        setup_logging(level=logging.ERROR if args.quiet else logging.INFO)
+        log_error_safe(get_logger(__name__), "{reason}", prefix="MAIN", reason=refusal)
+        return 1
+
     # Skip requirements check if requested
     offline_request = bool(getattr(args, "from_capture", None)) or (
         args.command == "capture" and args.capture_action != "collect"
@@ -1162,9 +1172,6 @@ def main():
 
     logger = get_logger(__name__)
 
-    # Detect OS for platform-specific checks
-    is_linux = platform.system().lower() == "linux"
-
     # Handle console script auto-command detection
     if not args.command:
         script_name = Path(sys.argv[0]).name
@@ -1182,27 +1189,23 @@ def main():
 
     cached_update = _startup_update_notice(args)
 
-    # Check sudo requirements for hardware operations (Linux only)
+    # Check sudo requirements for hardware operations (the gate above already
+    # refused these commands off Linux)
     needs_hardware = (args.command in ["build", "check"] and not offline_request) or (
         args.command == "capture" and args.capture_action == "collect"
     )
-    if needs_hardware:
-        if not is_linux:
-            log_error_safe(logger, "This command requires Linux.", prefix="MAIN")
-            return 1
-        if not check_sudo():
-            log_error_safe(
-                logger,
-                "Root privileges required for hardware operations.",
-                prefix="MAIN",
-            )
-            return 1
+    if needs_hardware and not check_sudo():
+        log_error_safe(
+            logger,
+            "Root privileges required for hardware operations.",
+            prefix="MAIN",
+        )
+        return 1
 
-    # Check VFIO requirements for build operations (Linux only)
+    # Check VFIO requirements for build operations
     if (
         args.command == "build"
         and not offline_request
-        and is_linux
         and not check_vfio_requirements()
     ):
         log_error_safe(
@@ -2120,20 +2123,11 @@ def handle_tui(args):
         )
 
         # Import TUI components
-        import platform
-
         from pcileechfwgenerator.tui.main import PCILeechTUI
 
-        # Check OS compatibility first - PCILeech only supports Linux
-        current_os = platform.system()
-        is_compatible = current_os.lower() == "linux"
-
-        if not is_compatible:
-            log_error_safe(
-                logger,
-                f"OS compatibility error: PCILeech requires Linux (current: {current_os})",
-                prefix="TUI",
-            )
+        refusal = unsupported_platform_message("tui")
+        if refusal is not None:
+            log_error_safe(logger, "{reason}", prefix="TUI", reason=refusal)
             return 1
 
         # Check sudo/root access (same as CLI mode)

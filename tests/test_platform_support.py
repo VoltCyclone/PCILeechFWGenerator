@@ -1,0 +1,286 @@
+"""Unsupported hosts get one clear refusal instead of a crash."""
+
+import importlib.util
+import json
+import os
+import platform
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+import pcileech
+from pcileechfwgenerator.cli import version_checker as checker
+from pcileechfwgenerator.exceptions import is_platform_error
+from pcileechfwgenerator.host_collect import snapshot as snapshots
+from pcileechfwgenerator.host_collect.snapshot import SnapshotError
+from pcileechfwgenerator.utils import platform_support
+from tests.test_snapshot_learning import learning_capture, read
+
+SRC = Path(pcileech.__file__).resolve().parent / "src"
+POSIX_ONLY_FLAGS = ("O_NOFOLLOW", "O_NONBLOCK", "O_DIRECTORY", "O_CLOEXEC")
+
+
+def as_host(monkeypatch, system, release="6.8.0-45-generic"):
+    monkeypatch.setattr(platform, "system", lambda: system)
+    monkeypatch.setattr(platform, "release", lambda: release)
+
+
+@pytest.mark.parametrize(
+    ("system", "release", "expected"),
+    [
+        ("Linux", "6.8.0-45-generic", "Linux"),
+        ("Linux", "5.15.153.1-microsoft-standard-WSL2", "WSL"),
+        ("Linux", "4.4.0-19041-Microsoft", "WSL"),
+        ("Windows", "10", "Windows"),
+        ("MSYS_NT-10.0-19045", "3.4.10", "Windows"),
+        ("Darwin", "25.4.0", "macOS"),
+        ("FreeBSD", "14.1-RELEASE", "FreeBSD"),
+    ],
+)
+def test_host_platform_names(monkeypatch, system, release, expected):
+    as_host(monkeypatch, system, release)
+    assert platform_support.host_platform() == expected
+
+
+@pytest.mark.parametrize("command", ["build", "capture", "check", "tui"])
+@pytest.mark.parametrize(
+    ("system", "release", "name"),
+    [
+        ("Windows", "10", "Windows"),
+        ("Darwin", "25.4.0", "macOS"),
+        ("Linux", "5.15.153.1-microsoft-standard-WSL2", "WSL"),
+    ],
+)
+def test_linux_only_commands_refused_off_linux(
+    monkeypatch, command, system, release, name
+):
+    as_host(monkeypatch, system, release)
+    message = platform_support.unsupported_platform_message(command)
+    assert message == (
+        f"PCILeechFWGenerator requires Linux and cannot run `{command}` on "
+        f"{name}; run it on a Linux host, or in a Linux VM with the donor "
+        "device passed through to it."
+    )
+    assert is_platform_error(message)
+
+
+@pytest.mark.parametrize("command", ["version", "donor-template", "flash", None])
+def test_portable_commands_run_anywhere(monkeypatch, command):
+    as_host(monkeypatch, "Windows", "10")
+    assert platform_support.unsupported_platform_message(command) is None
+
+
+@pytest.mark.parametrize("command", ["build", "capture", "check", "tui"])
+def test_linux_runs_every_command(monkeypatch, command):
+    as_host(monkeypatch, "Linux")
+    assert platform_support.unsupported_platform_message(command) is None
+
+
+@pytest.fixture
+def cli(monkeypatch):
+    """Run pcileech.main() with everything after the gate tripwired."""
+    error = Mock()
+    monkeypatch.setattr(pcileech, "setup_logging", Mock())
+    monkeypatch.setattr(pcileech, "_configure_telemetry", Mock())
+    monkeypatch.setattr(pcileech, "log_error_safe", error)
+    for name in (
+        "check_and_install_requirements",
+        "_startup_update_notice",
+        "check_sudo",
+        "check_vfio_requirements",
+        "handle_build",
+        "handle_capture",
+        "handle_check",
+        "handle_tui",
+    ):
+        monkeypatch.setattr(
+            pcileech, name, Mock(side_effect=AssertionError(f"{name} ran"))
+        )
+
+    def run(*argv):
+        monkeypatch.setattr(sys, "argv", ["pcileech", *argv])
+        return pcileech.main()
+
+    run.error = error
+    return run
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["build", "--bdf", "0000:03:00.0", "--board", "pcileech_35t484_x1"],
+        [
+            "build",
+            "--from-capture",
+            "capture",
+            "--board",
+            "pcileech_35t484_x1",
+            "--templates-only",
+        ],
+        ["capture", "collect", "--bdf", "0000:03:00.0", "--output", "out"],
+        ["capture", "validate", "--input", "capture"],
+        ["check"],
+        ["tui"],
+    ],
+)
+def test_main_refuses_before_requirements_or_update_check(monkeypatch, cli, argv):
+    as_host(monkeypatch, "Windows", "10")
+    assert cli(*argv) == 1
+    cli.error.assert_called_once()
+    kwargs = cli.error.call_args.kwargs
+    assert kwargs["prefix"] == "MAIN"
+    assert f"cannot run `{argv[0]}` on Windows" in kwargs["reason"]
+
+
+def test_main_still_runs_version_off_linux(monkeypatch, cli):
+    as_host(monkeypatch, "Darwin", "25.4.0")
+    monkeypatch.setattr(pcileech, "_startup_update_notice", Mock(return_value=None))
+    version = Mock(return_value=0)
+    monkeypatch.setattr(pcileech, "handle_version", version)
+    assert cli("--skip-requirements-check", "version") == 0
+    version.assert_called_once()
+    cli.error.assert_not_called()
+
+
+def test_tui_handler_refuses_off_linux(monkeypatch):
+    as_host(monkeypatch, "Windows", "10")
+    error = Mock()
+    monkeypatch.setattr(pcileech, "log_error_safe", error)
+    monkeypatch.setattr(pcileech, "safe_import_with_fallback", Mock())
+    assert pcileech.handle_tui(SimpleNamespace()) == 1
+    assert "cannot run `tui` on Windows" in error.call_args.kwargs["reason"]
+
+
+def without_attrs(module, *names):
+    """A stand-in for *module* that lacks *names*, as on Windows."""
+    proxy = SimpleNamespace(
+        **{k: getattr(module, k) for k in dir(module) if not k.startswith("__")}
+    )
+    for name in names:
+        delattr(proxy, name)
+    return proxy
+
+
+def fresh_copy(monkeypatch, dotted):
+    """Execute a private copy of a package module, leaving the real one alone."""
+    package, _, leaf = dotted.rpartition(".")
+    relative = Path(*dotted.split(".")[1:]).with_suffix(".py")
+    spec = importlib.util.spec_from_file_location(
+        f"{package}._platform_copy_{leaf}", SRC / relative
+    )
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_version_checker_imports_without_posix_flags(monkeypatch):
+    for name in POSIX_ONLY_FLAGS:
+        monkeypatch.delattr(os, name, raising=False)
+    module = fresh_copy(monkeypatch, "pcileechfwgenerator.cli.version_checker")
+    assert module.CACHE_SUPPORTED is False
+    assert module._DIR_FLAGS == os.O_RDONLY
+
+
+@pytest.fixture
+def no_cache(tmp_path, monkeypatch):
+    """A valid, fresh cache file that an unsupported host must not read."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    for var in ("CI", "DO_NOT_TRACK", checker.DISABLE_UPDATE_CHECK_ENV):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(checker, "CONTAINER_MARKERS", ())
+    path = checker._cache_path()
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps({"last_check": "2999-01-01T00:00:00", "latest_version": "9.9.9"})
+    )
+    monkeypatch.setattr(checker, "CACHE_SUPPORTED", False)
+    return path
+
+
+def test_unsupported_host_skips_the_cache(monkeypatch, no_cache):
+    thread = Mock(side_effect=AssertionError("refresh started"))
+    monkeypatch.setattr(checker.threading, "Thread", thread)
+    monkeypatch.setattr(checker, "_open_cache_dir", thread)
+    assert checker._load_cache(no_cache) is None
+    assert checker.get_cached_update() is None
+    assert checker.refresh_in_background() is None
+    checker._refresh_cache(no_cache)
+    thread.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("latest", "notice"), [("0.24.12", "prompt"), ("0.24.6", "up to date")]
+)
+def test_version_command_asks_pypi_directly_without_a_cache(
+    monkeypatch, no_cache, latest, notice
+):
+    monkeypatch.setattr(checker, "fetch_latest_version", lambda: latest)
+    monkeypatch.setattr(checker, "get_installed_version", lambda: "0.24.6")
+    monkeypatch.setattr(
+        checker, "refresh_in_background", Mock(side_effect=AssertionError)
+    )
+    prompt, info = Mock(), Mock()
+    monkeypatch.setattr(checker, "prompt_for_update", prompt)
+    monkeypatch.setattr(checker, "log_info_safe", info)
+    checker.report_update_status()
+    if notice == "prompt":
+        prompt.assert_called_once_with("0.24.12", "0.24.6")
+        info.assert_not_called()
+    else:
+        prompt.assert_not_called()
+        assert info.call_args.args[1].startswith("Up to date")
+
+
+def test_upgrade_command_without_geteuid(monkeypatch):
+    monkeypatch.setattr(checker, "os", without_attrs(os, "geteuid"))
+    monkeypatch.setattr(checker, "_git_checkout_root", lambda: None)
+    monkeypatch.setattr(
+        "pcileechfwgenerator.file_management.repo_manager._is_source_checkout",
+        lambda: False,
+    )
+    monkeypatch.setattr(
+        checker.metadata,
+        "distribution",
+        lambda name: SimpleNamespace(read_text=lambda file: "pip"),
+    )
+    assert "sudo" not in checker._get_upgrade_command()
+
+
+def test_learning_file_refused_without_nofollow(tmp_path, monkeypatch):
+    learning_capture(tmp_path)
+    opened = Mock(side_effect=AssertionError("opened without O_NOFOLLOW"))
+    fake = without_attrs(os, "O_NOFOLLOW", "O_NONBLOCK")
+    fake.open = opened
+    monkeypatch.setattr(snapshots, "os", fake)
+    with pytest.raises(SnapshotError, match="cannot be opened safely"):
+        read(tmp_path)
+    opened.assert_not_called()
+
+
+def test_learning_file_read_without_nonblock(tmp_path, monkeypatch):
+    learning = learning_capture(tmp_path)
+    monkeypatch.setattr(snapshots, "os", without_attrs(os, "O_NONBLOCK"))
+    assert read(tmp_path).learning == learning
+
+
+@pytest.mark.parametrize(
+    "dotted",
+    [
+        "pcileechfwgenerator.cli.vfio_handler",
+        "pcileechfwgenerator.cli.vfio_helpers",
+        "pcileechfwgenerator.device_clone.pcileech_context",
+    ],
+)
+def test_vfio_modules_import_without_fcntl(monkeypatch, dotted):
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    assert fresh_copy(monkeypatch, dotted).fcntl is None
+
+
+def test_vivado_utils_imports_on_windows(monkeypatch):
+    as_host(monkeypatch, "Windows", "10")
+    module = fresh_copy(monkeypatch, "pcileechfwgenerator.vivado_handling.vivado_utils")
+    assert module.DEFAULT_BASES == []
