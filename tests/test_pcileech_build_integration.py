@@ -20,6 +20,7 @@ from pcileechfwgenerator.utils.file_manifest import FileManifestTracker
 from pcileechfwgenerator.vivado_handling import pcileech_build_integration as pbi
 from pcileechfwgenerator.vivado_handling.build_evidence import (
     BUILD_QUALITY_TCL,
+    bitstream_candidates,
     verify_build_manifest,
 )
 from pcileechfwgenerator.vivado_handling.pcileech_build_integration import (
@@ -448,6 +449,24 @@ def test_build_inputs_detect_post_generation_edits(staged):
     (out / BOARD / "ip" / CFGSPACE_COE).write_text("; tampered\n")
     with pytest.raises(ValueError, match="pcileech_cfgspace.coe"):
         verify_build_manifest(script)
+
+
+@needs_board
+def test_rerun_archives_the_previous_bitstream_before_vivado(staged):
+    """A reused output directory cannot leave a second image beside the new one."""
+    out, _, _ = staged
+    integ = _integration(out)
+    script = integ.create_unified_build_script(BOARD)
+    published = script.parent / "output"
+    published.mkdir()
+    (published / "pcileech_top.bit").write_bytes(b"previous image")
+
+    assert integ.create_unified_build_script(BOARD) == script
+
+    assert bitstream_candidates(script.parent) == ()
+    archives = list(script.parent.glob("previous-output-*"))
+    assert len(archives) == 1
+    assert (archives[0] / "pcileech_top.bit").read_bytes() == b"previous image"
 
 
 @needs_board

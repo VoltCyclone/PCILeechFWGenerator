@@ -354,6 +354,14 @@ def _publish_failure_reason(stderr: str, returncode: int) -> str:
     return lines[-1][:_MAX_REASON]
 
 
+def bitstream_candidates(root: Path) -> tuple[Path, ...]:
+    """Every ``output/*.bit`` entry, counted as PORTABLE_PUBLISH_RESULT does."""
+    published = root / "output"
+    if not published.is_dir():
+        return ()
+    return tuple(sorted(published.glob("*.bit")))
+
+
 def unpublished_bitstreams(root: Path) -> tuple[Path, ...]:
     """List images Vivado left in ``output/``; unqualified without a record."""
     published = root / "output"

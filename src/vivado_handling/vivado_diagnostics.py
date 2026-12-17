@@ -296,8 +296,14 @@ def build_vivado_diagnostics(
     board: str,
     part: str | None,
     jobs: int | None,
+    failed: bool | None = None,
 ) -> VivadoDiagnostics:
-    """Collect current batch, tool-run and report diagnostics."""
+    """Collect current batch, tool-run and report diagnostics.
+
+    ``failed`` defaults to a nonzero exit status. Pass True for a run that
+    exited 0 without a bitstream, so its gate and errors are still reported.
+    """
+    failed = result.exit_code != 0 if failed is None else failed
     started = result.started_at_ns
     runs = build_dir / "vivado_project" / f"pcileech_{board}.runs"
     log = _read_report(output_dir / "vivado_build.log", started)
@@ -312,7 +318,7 @@ def build_vivado_diagnostics(
                 gate, gate_message = classification, error.message
             failed_step = RUN_FAILURE_STEPS.get(error.message, failed_step)
 
-    if result.exit_code == 0:
+    if not failed:
         gate = gate_message = None
     elif result.monitor_failed:
         last_step = "unknown"
@@ -363,7 +369,7 @@ def build_vivado_diagnostics(
                 e.message_id
                 for e in messages
                 if e.message_id
-                and (result.exit_code != 0 or e.severity == ErrorSeverity.CRITICAL)
+                and (failed or e.severity == ErrorSeverity.CRITICAL)
             )
         ),
         errors=tuple(
