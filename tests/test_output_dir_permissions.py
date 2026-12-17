@@ -113,7 +113,7 @@ def test_own_read_only_folder_gets_chmod_not_chown(tmp_path, monkeypatch, logged
     _fail(SimpleNamespace(datastore=str(tmp_path / "capture")))
 
     (message,) = logged
-    assert f"chmod u+wx {output}" in message
+    assert f"chmod u+rwx {output}" in message
     assert "chown" not in message
     # Owned by the test user, so no root hint and no sudo re-run advice.
     assert "owned by root" not in message
@@ -215,7 +215,7 @@ def test_paths_stay_local_and_are_shell_quoted(tmp_path, monkeypatch, logged, na
 
     error = _fail(SimpleNamespace(datastore=str(capture)))
 
-    assert f"chmod u+wx {shlex.quote(str(capture))}" in logged[0]
+    assert f"chmod u+rwx {shlex.quote(str(capture))}" in logged[0]
     assert str(tmp_path) not in error
     assert "Lab" not in error and "Project" not in error
 

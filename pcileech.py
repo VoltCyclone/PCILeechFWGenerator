@@ -624,7 +624,7 @@ def ensure_output_directory(
 
 def require_writable_output(output_dir: Path, args: argparse.Namespace) -> None:
     """Fail before a stage starts writing into a directory it cannot write."""
-    if not os.access(output_dir, os.W_OK | os.X_OK):
+    if not os.access(output_dir, os.R_OK | os.W_OK | os.X_OK):
         raise_unwritable_output(output_dir, args)
 
 
@@ -684,7 +684,7 @@ def raise_unwritable_output(
             args, "build_dir", None
         )
         if owner is not None and owner == euid:
-            fixes.append(f"make it writable: chmod u+wx {quoted}")
+            fixes.append(f"make it writable: chmod u+rwx {quoted}")
         elif is_capture and blocker == datastore:
             fixes.append(f"take ownership: sudo chown $(id -u):$(id -g) {quoted}")
         elif (
