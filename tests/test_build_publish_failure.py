@@ -414,7 +414,7 @@ def test_clean_exit_without_bitstream_reports_the_first_tool_error(
 
 
 def test_clean_exit_without_bitstream_or_logged_error(tmp_path, monkeypatch, caplog):
-    """With nothing logged, the build script is said to have stopped early."""
+    """With nothing on this run's stdout, the cause is left unknown."""
     script = _project(tmp_path, bitstream=False)
     runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
     _refuse_publish(monkeypatch)
@@ -425,9 +425,9 @@ def test_clean_exit_without_bitstream_or_logged_error(tmp_path, monkeypatch, cap
 
     assert caught.value.problem == "missing"
     assert str(caught.value) == (
-        "Vivado exited with status 0 and no bitstream is in output/: Vivado "
-        "logged no error (last step: unknown) and did not report copying a "
-        "bitstream, so the build script stopped early"
+        "Vivado exited with status 0 and no bitstream is in output/: this run "
+        "printed no error and no bitstream-copy message (last step: unknown), "
+        "so the cause is unknown"
     )
     assert "Unqualified bitstream" not in caplog.text
 
@@ -512,7 +512,7 @@ def test_missing_bitstream_ignores_another_runs_gate_in_the_shared_log(
 
     assert "requester" not in str(caught.value)
     assert caught.value.vivado_diagnostics.gate is None
-    assert "Vivado logged no error" in str(caught.value)
+    assert "the cause is unknown" in str(caught.value)
 
 
 def test_missing_bitstream_reports_this_runs_step_not_the_shared_logs(

@@ -454,9 +454,10 @@ class VivadoRunner:
                 message=scrub_message(first.message),
             )
         else:
+            # Shared logs are left out above, so the cause is not known here.
             cause = safe_format(
-                "Vivado logged no error (last step: {step}) and did not report "
-                "copying a bitstream, so the build script stopped early",
+                "this run printed no error and no bitstream-copy message "
+                "(last step: {step}), so the cause is unknown",
                 step=diagnostics.last_step,
             )
         message = safe_format(
