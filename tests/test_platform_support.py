@@ -162,25 +162,72 @@ def test_main_refuses_before_requirements_or_update_check(monkeypatch, cli, argv
 def test_refusal_survives_a_legacy_windows_code_page(monkeypatch):
     """Redirected Windows output is cp1252, which can't encode the separators."""
     as_host(monkeypatch, "Windows", "10")
-    raw = io.BytesIO()
-    stdout = io.TextIOWrapper(raw, encoding="cp1252")
-    monkeypatch.setattr(sys, "stdout", stdout)
-    monkeypatch.setattr(sys, "argv", ["pcileech", "--no-report-errors", "check"])
-    monkeypatch.setattr(pcileech, "_configure_telemetry", Mock())
     monkeypatch.setattr(
         pcileech, "check_and_install_requirements", Mock(side_effect=AssertionError)
     )
+    code, output = run_on_cp1252(monkeypatch, "check")
+    assert code == 1
+    assert "requires Linux and cannot run `check` on Windows" in output
+
+
+@pytest.mark.parametrize(
+    ("argv0", "command"),
+    [
+        ("/venv/Scripts/pcileech-tui.exe", "tui"),
+        ("PCILEECH-BUILD.EXE", "build"),
+        ("pcileech-generate.exe", "build"),
+        ("/venv/bin/pcileech-build", "build"),
+        ("pcileech", None),
+        ("pcileech.exe", None),
+    ],
+)
+def test_alias_command_handles_windows_launchers(argv0, command):
+    assert pcileech._alias_command(argv0) == command
+
+
+@pytest.mark.parametrize(
+    ("argv0", "command"),
+    [("C:/venv/Scripts/pcileech-tui.exe", "tui"), ("pcileech-build.exe", "build")],
+)
+def test_windows_alias_launchers_reach_the_gate(monkeypatch, cli, argv0, command):
+    as_host(monkeypatch, "Windows", "10")
+    monkeypatch.setattr(sys, "argv", [argv0])
+    assert pcileech.main() == 1
+    assert f"cannot run `{command}` on Windows" in cli.error.call_args.kwargs["reason"]
+
+
+def run_on_cp1252(monkeypatch, *argv):
+    """Run main() with stdout as a redirected Windows console; return the text."""
+    raw = io.BytesIO()
+    stdout = io.TextIOWrapper(raw, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", stdout)
+    monkeypatch.setattr(sys, "argv", ["pcileech", "--no-report-errors", *argv])
+    monkeypatch.setattr(pcileech, "_configure_telemetry", Mock())
     root = logging.getLogger()
     handlers, level = root.handlers[:], root.level
     try:
-        assert pcileech.main() == 1
+        code = pcileech.main()
         stdout.flush()
     finally:
         root.handlers[:] = handlers
         root.setLevel(level)
-    assert "requires Linux and cannot run `check` on Windows" in raw.getvalue().decode(
-        "cp1252"
+    return code, raw.getvalue().decode("cp1252")
+
+
+def test_version_output_survives_a_legacy_windows_code_page(monkeypatch):
+    as_host(monkeypatch, "Windows", "10")
+    code, output = run_on_cp1252(
+        monkeypatch, "--skip-requirements-check", "--skip-version-check", "version"
     )
+    assert code == 0
+    assert "Package version" in output
+
+
+def test_utf8_output_is_left_strict(monkeypatch):
+    stdout = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+    monkeypatch.setattr(sys, "stdout", stdout)
+    pcileech._tolerate_unencodable_output()
+    assert stdout.errors == "strict"
 
 
 def test_main_still_runs_version_off_linux(monkeypatch, cli):
@@ -306,6 +353,26 @@ def test_windows_upgrade_command_uses_windows_quoting(monkeypatch):
     assert command == (
         '"C:\\Program Files\\Python312\\python.exe" -m pip install --upgrade '
         "pcileechfwgenerator"
+    )
+
+
+@pytest.mark.parametrize(
+    ("command", "labelled"),
+    [
+        ('"C:\\Program Files\\Python312\\python.exe" -m pip install x', True),
+        ("C:\\venv\\Scripts\\python.exe -m pip install x", False),
+    ],
+)
+def test_quoted_windows_upgrade_command_is_labelled(monkeypatch, command, labelled):
+    fake = without_attrs(os)
+    fake.name = "nt"
+    monkeypatch.setattr(checker, "os", fake)
+    monkeypatch.setattr(checker, "_get_upgrade_command", lambda: command)
+    notice = checker.format_update_notice("0.24.12", "0.24.6")
+    assert notice.endswith(
+        f"Upgrade with {command} (cmd.exe syntax)."
+        if labelled
+        else f"Upgrade with {command}."
     )
 
 

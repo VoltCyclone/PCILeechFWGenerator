@@ -504,6 +504,9 @@ def format_update_notice(latest: str, current: str, *, failed: bool = False) -> 
         action = (
             "See {command}." if command == RELEASES_URL else "Upgrade with {command}."
         )
+    if os.name == "nt" and command.startswith('"'):
+        # PowerShell needs "& " before a quoted executable; cmd.exe rejects it.
+        action = action.replace("{command}", "{command} (cmd.exe syntax)")
     return safe_format(
         intro + " " + action, latest=latest, current=current, command=command
     )
