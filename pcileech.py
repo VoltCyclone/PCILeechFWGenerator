@@ -725,6 +725,31 @@ def _alias_command(argv0: str) -> Optional[str]:
     return _ALIAS_COMMANDS.get(name)
 
 
+def _argv_with_alias(
+    parser: argparse.ArgumentParser, argv0: str, argv: list[str]
+) -> list[str]:
+    """Put a console-script alias's subcommand where argparse expects it.
+
+    ``pcileech-build --bdf ...`` becomes ``build --bdf ...``, after any
+    top-level flags, unless a subcommand is already there.
+    """
+    command = _alias_command(argv0)
+    if command is None:
+        return argv
+    root_options = {opt for action in parser._actions for opt in action.option_strings}
+    subcommands = next(
+        action.choices
+        for action in parser._actions
+        if isinstance(action, argparse._SubParsersAction)
+    )
+    index = next(
+        (i for i, arg in enumerate(argv) if arg not in root_options), len(argv)
+    )
+    if index < len(argv) and argv[index] in subcommands:
+        return argv
+    return [*argv[:index], command, *argv[index:]]
+
+
 def _tolerate_unencodable_output() -> None:
     """Replace characters a legacy code page can't encode instead of crashing.
 
@@ -794,9 +819,6 @@ Environment Variables:
     )
     _add_error_reporting_flags(parser, default=False)
     _add_version_check_flag(parser, default=False)
-
-    # Auto-detect command from script name for console scripts
-    auto_command = _alias_command(sys.argv[0])
 
     # Create subparsers for different modes
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
@@ -1049,10 +1071,6 @@ Environment Variables:
     )
     donor_parser.add_argument("--validate", help="Validate an existing donor info file")
 
-    # Set auto-detected command as default
-    if auto_command and not any(arg in sys.argv for arg in subparsers.choices):
-        parser.set_defaults(command=auto_command)
-
     # Accept these flags at any command level without overriding a parent flag.
     for subparser in [
         *subparsers.choices.values(),
@@ -1142,9 +1160,7 @@ def main():
 
     # Parse args early to check for skip flag
     parser = create_parser()
-    args = parser.parse_args()
-    if not args.command:
-        args.command = _alias_command(sys.argv[0])
+    args = parser.parse_args(_argv_with_alias(parser, sys.argv[0], sys.argv[1:]))
     _configure_telemetry(args)
     if getattr(args, "no_mmio_exercise", False):
         # Read by the host-collection observer, in-process or in children.

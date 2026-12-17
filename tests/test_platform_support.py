@@ -210,13 +210,73 @@ def test_alias_command_handles_windows_launchers(argv0, command):
 
 @pytest.mark.parametrize(
     ("argv0", "command"),
-    [("C:/venv/Scripts/pcileech-tui.exe", "tui"), ("pcileech-build.exe", "build")],
+    [("C:/venv/Scripts/pcileech-tui.exe", "tui"), ("PCILEECH-TUI.EXE", "tui")],
 )
 def test_windows_alias_launchers_reach_the_gate(monkeypatch, cli, argv0, command):
     as_host(monkeypatch, "Windows", "10")
     monkeypatch.setattr(sys, "argv", [argv0])
     assert pcileech.main() == 1
     assert f"cannot run `{command}` on Windows" in cli.error.call_args.kwargs["reason"]
+
+
+@pytest.mark.parametrize(
+    ("argv0", "argv", "expected"),
+    [
+        ("pcileech-build", [], ["build"]),
+        (
+            "pcileech-build",
+            ["--verbose", "--bdf", "0000:03:00.0"],
+            ["--verbose", "build", "--bdf", "0000:03:00.0"],
+        ),
+        ("pcileech-build.exe", ["build", "--bdf", "x"], ["build", "--bdf", "x"]),
+        ("pcileech-tui", ["--profile", "30"], ["tui", "--profile", "30"]),
+        ("pcileech-generate", ["--output", "tui"], ["build", "--output", "tui"]),
+        ("pcileech", ["--bdf", "x"], ["--bdf", "x"]),
+    ],
+)
+def test_alias_subcommand_inserted_before_parsing(argv0, argv, expected):
+    parser = pcileech.create_parser()
+    assert pcileech._argv_with_alias(parser, argv0, argv) == expected
+
+
+def test_alias_with_options_parses_and_reaches_the_gate(monkeypatch, cli):
+    as_host(monkeypatch, "Windows", "10")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "pcileech-build.exe",
+            "--bdf",
+            "0000:03:00.0",
+            "--board",
+            "pcileech_35t484_x1",
+        ],
+    )
+    assert pcileech.main() == 1
+    assert "cannot run `build` on Windows" in cli.error.call_args.kwargs["reason"]
+
+
+def test_linux_alias_with_options_dispatches_build(monkeypatch, cli):
+    as_host(monkeypatch, "Linux")
+    monkeypatch.setattr(pcileech, "_startup_update_notice", Mock(return_value=None))
+    monkeypatch.setattr(pcileech, "check_sudo", lambda: True)
+    monkeypatch.setattr(pcileech, "check_vfio_requirements", lambda: True)
+    build = Mock(return_value=0)
+    monkeypatch.setattr(pcileech, "handle_build", build)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "/venv/bin/pcileech-build",
+            "--skip-requirements-check",
+            "--bdf",
+            "0000:03:00.0",
+            "--board",
+            "pcileech_35t484_x1",
+        ],
+    )
+    assert pcileech.main() == 0
+    assert build.call_args.args[0].bdf == "0000:03:00.0"
 
 
 def run_on_cp1252(monkeypatch, *argv):
