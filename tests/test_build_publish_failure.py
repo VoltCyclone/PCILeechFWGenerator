@@ -305,9 +305,7 @@ def _clean_exit(tmp_path, *lines):
     errors, warnings = vivado_error_reporter.VivadoErrorParser().parse_output(
         log.read_text()
     )
-    return vivado_error_reporter.VivadoRunResult(
-        0, errors, warnings, started_at_ns=0
-    )
+    return vivado_error_reporter.VivadoRunResult(0, errors, warnings, started_at_ns=0)
 
 
 def test_publish_refuses_two_bitstreams(tmp_path):

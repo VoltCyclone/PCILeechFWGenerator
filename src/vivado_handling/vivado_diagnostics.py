@@ -368,8 +368,7 @@ def build_vivado_diagnostics(
             Counter(
                 e.message_id
                 for e in messages
-                if e.message_id
-                and (failed or e.severity == ErrorSeverity.CRITICAL)
+                if e.message_id and (failed or e.severity == ErrorSeverity.CRITICAL)
             )
         ),
         errors=tuple(
