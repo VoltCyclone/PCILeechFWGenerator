@@ -506,13 +506,13 @@ class VivadoRunner:
             return
         if not isinstance(policy, dict) or not policy.get("startup_qualification"):
             return
-        # Probe the executable the launcher runs: it starts Vivado with
-        # cwd=output_dir, so a relative path resolves from there.
+        # Probe the executable the launcher runs, from where it runs it: it
+        # starts Vivado with cwd=output_dir, so resolve and probe from there.
         executable = Path(self.vivado_executable)
         if not executable.is_absolute():
             executable = Path(self.output_dir) / executable
         try:
-            version = get_vivado_version(str(executable))
+            version = get_vivado_version(str(executable), cwd=self.output_dir)
         except Exception:  # noqa: BLE001 - an unreadable probe is "unknown"
             version = "unknown"
         error = startup_vivado_version_error(version)

@@ -38,7 +38,7 @@ A build has three stages:
 - Python 3.11 or newer
 - A donor PCIe card (an inexpensive NIC, sound card or capture card works)
 - A PCILeech FPGA board from the [list below](#supported-boards)
-- Xilinx Vivado, only for stage 3. Vivado 2026.1 and newer need a license even for the free tier (generate a free one from AMD, or use 2025.2, which runs without one). On the CaptainDMA 75T and 100T boards, a donor that advertises every completion-timeout range and Completion Timeout Disable needs Vivado 2026.1 or newer; 2025.2 can't build it.
+- Xilinx Vivado, only for stage 3. Vivado 2026.1 and newer need a license even for the free tier (generate a free one from AMD, or use 2025.2, which runs without one). On the CaptainDMA 75T and 100T boards, some donors (all four completion-timeout ranges, Completion Timeout Disable, and no Extended Tag Field) build with a startup controller that needs Vivado 2026.1 or newer. The build says so before it starts if your Vivado is older.
 - Optional: Podman, to run the generate stage in a container
 
 ## Supported boards

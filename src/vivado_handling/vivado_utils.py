@@ -128,6 +128,7 @@ def vivado_environment(base: Optional[Dict[str, str]] = None) -> Dict[str, str]:
 
 # ───────────────────────── Internals ──────────────────────────
 
+
 def _iter_candidate_dirs():
     """Yield all plausible Vivado install roots.*Not* the *bin* dir."""
     # 1) PATH — fast path
@@ -224,7 +225,7 @@ def find_vivado_installation(
             LOG,
             safe_format(
                 "Vivado candidate: {exe} (v{version})", exe=exe, version=version
-                ),
+            ),
             prefix="VIVADO",
         )
         return {
@@ -254,11 +255,15 @@ def get_vivado_search_paths() -> List[str]:
     return paths
 
 
-def get_vivado_version(vivado_exec: str) -> str:
-    """Call *vivado -version* with a 5‑second timeout to parse the version."""
+def get_vivado_version(vivado_exec: str, cwd: Optional[Union[str, Path]] = None) -> str:
+    """Call *vivado -version* with a 5‑second timeout to parse the version.
+
+    Pass *cwd* to probe from the directory the build will launch Vivado in.
+    """
     try:
         res = subprocess.run(
             [vivado_exec, "-version"],
+            cwd=cwd,
             env=vivado_environment(),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -303,11 +308,7 @@ def run_vivado_command(
     if tcl_file:
         cmd.extend(["-source", str(tcl_file)])
 
-    log_info_safe(
-        LOG,
-        safe_format("Running: {cmd}", cmd=" ".join(cmd)),
-        prefix="RUN"
-    )
+    log_info_safe(LOG, safe_format("Running: {cmd}", cmd=" ".join(cmd)), prefix="RUN")
 
     if enable_error_reporting:
         try:
@@ -361,11 +362,7 @@ def run_vivado_command(
 
         except ImportError:
             log_warning_safe(
-                LOG,
-                safe_format(
-                    "Error reporter not available"
-                ),
-                prefix="RUN"
+                LOG, safe_format("Error reporter not available"), prefix="RUN"
             )
 
     # Fallback to standard execution

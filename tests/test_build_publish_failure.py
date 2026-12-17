@@ -807,7 +807,7 @@ def _preflight_runner(tmp_path, monkeypatch, script, executable_version, path=No
         monkeypatch.setattr(runner, "_prepare_ip_artifacts", lambda: None)
         monkeypatch.setattr(runner, "_is_running_in_container", lambda: False)
     monkeypatch.setattr(
-        vivado_utils, "get_vivado_version", lambda exe: executable_version
+        vivado_utils, "get_vivado_version", lambda exe, cwd=None: executable_version
     )
     launches = []
 
@@ -873,7 +873,7 @@ def test_runner_treats_a_failing_version_probe_as_unknown(tmp_path, monkeypatch)
     script = _qualified_project(tmp_path, "2026.2")
     runner, launches = _preflight_runner(tmp_path, monkeypatch, script, "2026.2")
 
-    def broken(exe):
+    def broken(exe, cwd=None):
         raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad byte")
 
     monkeypatch.setattr(vivado_utils, "get_vivado_version", broken)
@@ -901,7 +901,9 @@ def test_runner_probes_a_relative_vivado_from_the_output_dir(tmp_path, monkeypat
     )
     probed = []
     monkeypatch.setattr(
-        vivado_utils, "get_vivado_version", lambda exe: probed.append(exe) or "2026.2"
+        vivado_utils,
+        "get_vivado_version",
+        lambda exe, cwd=None: probed.append((exe, cwd)) or "2026.2",
     )
     runner.run()
-    assert probed == [str(tmp_path / "rel" / "Vivado" / "bin" / "vivado")]
+    assert probed == [(str(tmp_path / "rel" / "Vivado" / "bin" / "vivado"), tmp_path)]
