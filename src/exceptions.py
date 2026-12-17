@@ -200,6 +200,27 @@ class BuildPublishError(VivadoIntegrationError):
         self.bitstreams = tuple(bitstreams)
 
 
+class BitstreamOutputError(VivadoIntegrationError):
+    """Vivado exited 0, but ``output/`` does not hold exactly one nonempty image.
+
+    ``problem`` is ``"missing"``, ``"multiple"``, ``"empty"`` or
+    ``"unreadable"``. Raised before
+    post-build verification so the user sees why, not the verifier's generic
+    refusal. ``bitstreams`` lists the ``*.bit`` entries that were found.
+    """
+
+    def __init__(self, message: str, problem: str, bitstreams: tuple = ()):
+        """Keep every argument in ``args`` so pickle and copy rebuild it."""
+        bitstreams = tuple(bitstreams)
+        super().__init__(message, problem, bitstreams)
+        self.problem = problem
+        self.bitstreams = bitstreams
+
+    def __str__(self) -> str:
+        """Show the message alone, not the whole ``args`` tuple."""
+        return str(self.args[0])
+
+
 
 class ValidationError(PCILeechError):
     """Raised when validation fails."""
@@ -368,6 +389,7 @@ __all__ = [
     "FileOperationError",
     "VivadoIntegrationError",
     "BuildPublishError",
+    "BitstreamOutputError",
     "ValidationError",
     "ContextError",
     "PCILeechGenerationError",

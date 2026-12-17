@@ -30,6 +30,11 @@ from .vivado_utils import vivado_environment
 
 logger = get_logger(__name__)
 
+# build_all.tcl prints this line after copying the bitstream into output/.
+BITSTREAM_COPIED_MARKER = "Build completed successfully!"
+# Vivado prints this before each Tcl command it runs, in stdout and the log.
+COMMAND_LINE = re.compile(r"^[ \t]*Command:[ \t]+(\w+)", re.MULTILINE)
+
 # Vivado prints the Tcl error result before its "while executing" stack.
 # The echoed source and the subsequent stack frames may contain the same text.
 RUN_FAILURE_STEPS = {
@@ -176,6 +181,15 @@ class VivadoRunResult:
     monitor_failed: bool = False
     # Why the Vivado process could not be started (OSError text, no path).
     launch_error: str | None = None
+    # This process printed BITSTREAM_COPIED_MARKER on its own stdout.
+    reported_bitstream_copy: bool = False
+    # Messages from this process's own stdout, before vivado_build.log (which
+    # another run sharing output/ may have written) replaced them. None when
+    # the result was not built from a monitored process: use errors/warnings.
+    stdout_errors: list[VivadoError] | None = None
+    stdout_warnings: list[VivadoError] | None = None
+    # The last "Command:" this process printed on its own stdout.
+    stdout_last_command: str | None = None
 
 
 def _launch_error_text(exc: OSError) -> str:
@@ -602,6 +616,8 @@ class VivadoErrorReporter:
         self.parser = VivadoErrorParser()
         self.output_file = output_file
         self.logger = logger
+        self.bitstream_copied = False
+        self.last_command: str | None = None
 
     def monitor_vivado_process(
         self,
@@ -625,6 +641,11 @@ class VivadoErrorReporter:
                     if output:
                         line = output.strip()
                         print(line)  # Echo the output
+                        if line == BITSTREAM_COPIED_MARKER:
+                            self.bitstream_copied = True
+                        command = COMMAND_LINE.match(line)
+                        if command:
+                            self.last_command = command[1]
 
                         # Parse for errors
                         line_errors, line_warnings = self.parser.parse_output(line)
@@ -1128,6 +1149,7 @@ def run_vivado_with_error_reporting(
         if forward_term:
             signal.signal(signal.SIGTERM, previous_term_handler)
 
+    stdout_errors, stdout_warnings = errors, warnings
     if _current_log(log_file, started_at_ns):
         log_errors, log_warnings = reporter.parser.parse_log_file(log_file)
         # Preserve stdout-only Tcl failures if the killed child could not
@@ -1153,7 +1175,16 @@ def run_vivado_with_error_reporting(
         )
 
     return VivadoRunResult(
-        return_code, errors, warnings, timed_out, started_at_ns, monitor_failed
+        return_code,
+        errors,
+        warnings,
+        timed_out,
+        started_at_ns,
+        monitor_failed,
+        reported_bitstream_copy=reporter.bitstream_copied,
+        stdout_errors=stdout_errors,
+        stdout_warnings=stdout_warnings,
+        stdout_last_command=reporter.last_command,
     )
 
 

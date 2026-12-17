@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Iterable
 
@@ -352,6 +353,24 @@ def _publish_failure_reason(stderr: str, returncode: int) -> str:
     if not lines:
         return f"verification script exited with status {returncode} and no message"
     return lines[-1][:_MAX_REASON]
+
+
+def bitstream_candidates(root: Path) -> tuple[Path, ...]:
+    """Every ``output/*.bit`` entry, counted as PORTABLE_PUBLISH_RESULT does.
+
+    Raises:
+        OSError: ``output/`` exists but cannot be listed or read. Only a
+            missing path, or one that is not a directory, has no images.
+    """
+    published = root / "output"
+    try:
+        entries = os.scandir(published)
+    except (FileNotFoundError, NotADirectoryError):
+        return ()
+    with entries:
+        # One listing, read here: a later glob() would hide a read error.
+        names = [entry.name for entry in entries if entry.name.endswith(".bit")]
+    return tuple(sorted(published / name for name in names))
 
 
 def unpublished_bitstreams(root: Path) -> tuple[Path, ...]:

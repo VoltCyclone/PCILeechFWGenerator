@@ -9,28 +9,35 @@ designed to replace the complex container-based approach.
 import logging
 import os
 import shlex
+import stat
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from pcileechfwgenerator.exceptions import BitstreamOutputError, BuildPublishError
+from pcileechfwgenerator.log_config import get_logger
 from pcileechfwgenerator.string_utils import (
     log_error_safe,
     log_info_safe,
     log_warning_safe,
     safe_format,
 )
+from pcileechfwgenerator.telemetry import scrub_message
 
-from ..exceptions import BuildPublishError
-from ..log_config import get_logger
 from .build_evidence import (
     PORTABLE_BEGIN_RUN,
     PORTABLE_INPUT_CHECK,
     PORTABLE_PUBLISH_RESULT,
+    bitstream_candidates,
     record_build_success,
     verify_build_manifest,
 )
 from .ip_lock_resolver import repair_ip_artifacts
 from .pcileech_build_integration import validate_vivado_jobs
-from .vivado_diagnostics import VivadoDiagnostics, build_vivado_diagnostics
+from .vivado_diagnostics import (
+    MESSAGE_ID,
+    VivadoDiagnostics,
+    build_vivado_diagnostics,
+)
 
 
 class VivadoIntegrationError(Exception):
@@ -277,6 +284,7 @@ class VivadoRunner:
             error.vivado_diagnostics = diagnostics
             raise error
 
+        self._require_one_bitstream(result, manifest, Path(build_tcl).parent)
         try:
             record_build_success(Path(build_tcl))
         except BuildPublishError as error:
@@ -301,6 +309,173 @@ class VivadoRunner:
             "Vivado implementation finished successfully ✓",
             prefix=self.prefix,
         )
+
+    def _require_one_bitstream(self, result, manifest, build_dir: Path) -> None:
+        """Name the cause when Vivado exits 0 without exactly one image.
+
+        Post-build verification enforces the same rule and still runs after
+        this; this check only replaces its generic refusal with the reason.
+        """
+        published = build_dir / "output"
+        try:
+            images = bitstream_candidates(build_dir)
+        except OSError as exc:
+            raise self._unreadable_bitstream_error(published, exc, ()) from None
+        image_stat = None
+        if len(images) == 1:
+            try:
+                image_stat = images[0].stat()
+            except FileNotFoundError:
+                # Moved or deleted since the listing: report it as missing.
+                images = ()
+            except OSError as exc:
+                raise self._unreadable_bitstream_error(images[0], exc, images) from None
+        if image_stat and stat.S_ISREG(image_stat.st_mode) and image_stat.st_size:
+            return
+        if not images:
+            raise self._missing_bitstream_error(result, manifest, build_dir)
+        if len(images) > 1:
+            for image in images:
+                log_error_safe(
+                    self.logger,
+                    "Bitstream in the build's output directory: {path}",
+                    prefix=self.prefix,
+                    path=str(image),
+                )
+            log_error_safe(
+                self.logger,
+                "Expected exactly one bitstream from this run in {path}. Earlier "
+                "runs are moved to previous-output-* before Vivado starts, so "
+                "these leftovers were written there by something else during "
+                "the run, such as another build using the same output "
+                "directory. Move the extra images out, or build into a "
+                "separate output directory, then rebuild. Do not flash any of "
+                "them.",
+                prefix=self.prefix,
+                path=str(published),
+            )
+            raise BitstreamOutputError(
+                safe_format(
+                    "Found {count} bitstreams in output/ after Vivado exited; "
+                    "expected exactly one from this run. The output directory "
+                    "has leftover images from another build",
+                    count=len(images),
+                ),
+                problem="multiple",
+                bitstreams=images,
+            )
+        log_error_safe(
+            self.logger,
+            "Vivado left an empty or unreadable bitstream at {path}. Do not "
+            "flash it; see {log} for the cause and rebuild.",
+            prefix=self.prefix,
+            path=str(images[0]),
+            log=str(self.output_dir / "vivado_build.log"),
+        )
+        raise BitstreamOutputError(
+            "Vivado exited with status 0 but the bitstream in output/ is empty "
+            "or not a regular file",
+            problem="empty",
+            bitstreams=images,
+        )
+
+    def _unreadable_bitstream_error(
+        self, path: Path, exc: OSError, images: tuple
+    ) -> BitstreamOutputError:
+        """Say the image or its folder cannot be read, rather than missing."""
+        log_error_safe(
+            self.logger,
+            "Cannot inspect {path}: {error}. Check its permissions and the "
+            "disk, then rebuild.",
+            prefix=self.prefix,
+            path=str(path),
+            error=str(exc),
+        )
+        return BitstreamOutputError(
+            safe_format(
+                "Vivado exited with status 0 but the bitstream in output/ "
+                "cannot be inspected: {reason}",
+                reason=exc.strerror or type(exc).__name__,
+            ),
+            problem="unreadable",
+            bitstreams=images,
+        )
+
+    def _missing_bitstream_error(
+        self, result, manifest, build_dir: Path
+    ) -> BitstreamOutputError:
+        """Report the gate or first Vivado error behind a missing bitstream."""
+        try:
+            # Only this process's stdout: vivado_build.log and the run logs
+            # may come from another build sharing output/, and blaming its
+            # step or gate here would be wrong.
+            diagnostics = build_vivado_diagnostics(
+                result,
+                self.output_dir,
+                build_dir=build_dir,
+                board=manifest.board,
+                part=manifest.part,
+                jobs=self.vivado_jobs,
+                failed=True,
+                own_output=True,
+            )
+        except Exception:  # noqa: BLE001 - report the missing image regardless
+            diagnostics = VivadoDiagnostics(
+                exit_code=getattr(result, "exit_code", None),
+                timed_out=getattr(result, "timed_out", False) is True,
+                part=manifest.part,
+                jobs=self.vivado_jobs,
+            )
+        # This process's own stdout, so a log shared with another run cannot
+        # supply it. Any ERROR lines in a run that got this far were non-fatal.
+        if getattr(result, "reported_bitstream_copy", False) is True:
+            cause = (
+                "Vivado reported copying one there, so something moved or "
+                "deleted it after the build, such as another build using the "
+                "same output directory"
+            )
+        elif diagnostics.gate:
+            cause = safe_format(
+                "the {gate} gate stopped the build: {message}",
+                gate=diagnostics.gate,
+                message=scrub_message(diagnostics.gate_message or ""),
+            )
+        elif diagnostics.errors:
+            first = diagnostics.errors[0]
+            cause = safe_format(
+                "it stopped at {step} after {count} error(s); first: {code}{message}",
+                step=diagnostics.last_step,
+                count=diagnostics.error_count,
+                code=(
+                    f"[{first.id}] "
+                    if first.id and MESSAGE_ID.fullmatch(first.id)
+                    else ""
+                ),
+                message=scrub_message(first.message),
+            )
+        else:
+            # Shared logs are left out above, so the cause is not known here.
+            cause = safe_format(
+                "this run printed no error and no bitstream-copy message "
+                "(last step: {step}), so the cause is unknown",
+                step=diagnostics.last_step,
+            )
+        message = safe_format(
+            "Vivado exited with status {code} and no bitstream is in "
+            "output/: {cause}",
+            code=diagnostics.exit_code,
+            cause=cause,
+        )[:400]
+        log_error_safe(
+            self.logger,
+            "{message}. See {log} for the full Vivado output.",
+            prefix=self.prefix,
+            message=message,
+            log=str(self.output_dir / "vivado_build.log"),
+        )
+        error = BitstreamOutputError(message, problem="missing")
+        error.vivado_diagnostics = diagnostics
+        return error
 
     def _report_unpublished_build(self, error: BuildPublishError) -> None:
         """Say what Vivado left behind and why it is not a qualified result."""

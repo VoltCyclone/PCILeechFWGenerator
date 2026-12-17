@@ -1,18 +1,28 @@
 """A refused post-build publication is diagnosable and never looks published."""
 
+import copy
+import io
 import json
 import logging
+import pickle
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from pcileechfwgenerator import telemetry
-from pcileechfwgenerator.exceptions import BuildPublishError, VivadoIntegrationError
+from pcileechfwgenerator.exceptions import (
+    BitstreamOutputError,
+    BuildPublishError,
+    VivadoIntegrationError,
+)
+from pcileechfwgenerator.vivado_handling import build_evidence
 from pcileechfwgenerator.vivado_handling import pcileech_build_integration as pbi
 from pcileechfwgenerator.vivado_handling import vivado_error_reporter, vivado_runner
 from pcileechfwgenerator.vivado_handling.build_evidence import (
     record_build_success,
     write_build_manifest,
 )
+from pcileechfwgenerator.vivado_handling.vivado_diagnostics import VivadoDiagnostics
 
 
 def _project(tmp_path, *, bitstream=True, tool_version=True):
@@ -189,11 +199,11 @@ def test_runner_names_the_unqualified_bitstream_and_reason(
     assert "finished successfully" not in text
 
 
-def test_runner_says_when_no_bitstream_was_left(tmp_path, monkeypatch, caplog):
-    script = _project(tmp_path, bitstream=False)
-    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
-    with caplog.at_level(logging.INFO), pytest.raises(BuildPublishError):
-        runner.run()
+def test_runner_says_when_no_bitstream_was_left(caplog):
+    runner = vivado_runner.VivadoRunner("pcileech_100t484_x1", "/tmp", "/opt/Vivado")
+    error = BuildPublishError("Expected one nonempty qualified bitstream")
+    with caplog.at_level(logging.INFO):
+        runner._report_unpublished_build(error)
     assert "No bitstream was found" in caplog.text
     assert "Unqualified bitstream" not in caplog.text
 
@@ -281,3 +291,483 @@ def test_runner_says_why_vivado_could_not_start(tmp_path, monkeypatch):
     assert "Vivado could not be started: No such file or directory" in message
     assert "--vivado-path" in message
     assert "rc=None" not in message
+
+
+# Vivado exited 0 but output/ does not hold exactly one nonempty image. The
+# runner names the cause before publishing; publication itself stays strict.
+
+
+def _refuse_publish(monkeypatch):
+    def publish(script):
+        raise AssertionError("must not reach post-build verification")
+
+    monkeypatch.setattr(vivado_runner, "record_build_success", publish)
+
+
+def _clean_exit(tmp_path, *lines, copied=False):
+    """Return an exit-0 result whose stdout and batch log both hold *lines*."""
+    log = tmp_path / "vivado_build.log"
+    log.write_text("".join(f"{line}\n" for line in lines))
+    errors, warnings = vivado_error_reporter.VivadoErrorParser().parse_output(
+        log.read_text()
+    )
+    commands = vivado_error_reporter.COMMAND_LINE.findall(log.read_text())
+    return vivado_error_reporter.VivadoRunResult(
+        0,
+        errors,
+        warnings,
+        started_at_ns=0,
+        reported_bitstream_copy=copied,
+        stdout_errors=errors,
+        stdout_warnings=warnings,
+        stdout_last_command=commands[-1] if commands else None,
+    )
+
+
+def test_publish_refuses_two_bitstreams(tmp_path):
+    """The publish script refuses an output/ holding two images."""
+    script = _project(tmp_path)
+    (tmp_path / "output" / "old_top.bit").write_bytes(b"older image")
+    with pytest.raises(BuildPublishError) as caught:
+        record_build_success(script)
+    assert caught.value.reason == "Expected one nonempty qualified bitstream"
+    assert not (tmp_path / "output" / "build_result.json").exists()
+
+
+def test_publish_refuses_an_empty_bitstream(tmp_path):
+    """The publish script refuses a zero-byte image."""
+    script = _project(tmp_path, bitstream=False)
+    (tmp_path / "output" / "pcileech_top.bit").write_bytes(b"")
+    with pytest.raises(BuildPublishError) as caught:
+        record_build_success(script)
+    assert caught.value.reason == "Expected one nonempty qualified bitstream"
+    assert not (tmp_path / "output" / "build_result.json").exists()
+
+
+def test_clean_exit_without_bitstream_names_the_vivado_error(
+    tmp_path, monkeypatch, caplog
+):
+    """A gate that stopped the build is named instead of the verifier's refusal."""
+    script = _project(tmp_path, bitstream=False)
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    result = _clean_exit(
+        tmp_path,
+        "Command: generate_target",
+        "ERROR: Unqualified requester Vivado version 2023.2: this donor's "
+        "completion-timeout capability needs the startup controller qualified "
+        "on Vivado 2026.1. Build with Vivado 2026.1.",
+    )
+    monkeypatch.setattr(
+        vivado_error_reporter, "run_vivado_with_error_reporting", lambda *a, **k: result
+    )
+    _refuse_publish(monkeypatch)
+
+    with caplog.at_level(logging.INFO), pytest.raises(BitstreamOutputError) as caught:
+        runner.run()
+
+    error = caught.value
+    assert isinstance(error, VivadoIntegrationError)
+    assert not isinstance(error, BuildPublishError)
+    assert error.problem == "missing" and error.bitstreams == ()
+    message = str(error)
+    assert message.startswith(
+        "Vivado exited with status 0 and no bitstream is in output/: "
+        "the requester gate stopped the build: Unqualified requester Vivado "
+        "version 2023.2"
+    )
+    assert "Expected one nonempty qualified bitstream" not in message
+    assert error.vivado_diagnostics.gate == "requester"
+    assert error.vivado_diagnostics.exit_code == 0
+    assert str(tmp_path / "vivado_build.log") in caplog.text
+    assert "finished successfully" not in caplog.text
+    report = telemetry.build_report(error)
+    assert report["error"]["kind"] == (
+        "pcileechfwgenerator.exceptions.BitstreamOutputError"
+    )
+    assert report["vivado"]["gate"] == "requester"
+
+
+def test_clean_exit_without_bitstream_reports_the_first_tool_error(
+    tmp_path, monkeypatch
+):
+    """With no gate, the first Vivado error and its step explain the missing image."""
+    script = _project(tmp_path, bitstream=False)
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    result = _clean_exit(
+        tmp_path,
+        "Command: synth_design",
+        "ERROR: [Synth 8-439] module 'missing_core' not found",
+    )
+    monkeypatch.setattr(
+        vivado_error_reporter, "run_vivado_with_error_reporting", lambda *a, **k: result
+    )
+    _refuse_publish(monkeypatch)
+
+    with pytest.raises(BitstreamOutputError) as caught:
+        runner.run()
+
+    assert str(caught.value) == (
+        "Vivado exited with status 0 and no bitstream is in output/: it "
+        "stopped at synth_design after 1 error(s); first: [Synth 8-439] "
+        "module 'missing_core' not found"
+    )
+
+
+def test_clean_exit_without_bitstream_or_logged_error(tmp_path, monkeypatch, caplog):
+    """With nothing on this run's stdout, the cause is left unknown."""
+    script = _project(tmp_path, bitstream=False)
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    _refuse_publish(monkeypatch)
+
+    # The default stub result has no log fields, so diagnostics fall back.
+    with caplog.at_level(logging.INFO), pytest.raises(BitstreamOutputError) as caught:
+        runner.run()
+
+    assert caught.value.problem == "missing"
+    assert str(caught.value) == (
+        "Vivado exited with status 0 and no bitstream is in output/: this run "
+        "printed no error and no bitstream-copy message (last step: unknown), "
+        "so the cause is unknown"
+    )
+    assert "Unqualified bitstream" not in caplog.text
+
+
+def test_bitstream_removed_after_a_completed_run_is_not_blamed_on_vivado(
+    tmp_path, monkeypatch
+):
+    """An image Vivado reported copying, then lost, is not blamed on a tool error."""
+    script = _project(tmp_path, bitstream=False)
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    result = _clean_exit(
+        tmp_path,
+        "ERROR: [IP_Flow 19-3461] Value '0x10EE' is out of the range",
+        "Build completed successfully!",
+        "Bitstream location: ./output/pcileech_top.bit",
+        copied=True,
+    )
+    monkeypatch.setattr(
+        vivado_error_reporter, "run_vivado_with_error_reporting", lambda *a, **k: result
+    )
+    _refuse_publish(monkeypatch)
+
+    with pytest.raises(BitstreamOutputError) as caught:
+        runner.run()
+
+    assert caught.value.problem == "missing"
+    assert str(caught.value) == (
+        "Vivado exited with status 0 and no bitstream is in output/: Vivado "
+        "reported copying one there, so something moved or deleted it after "
+        "the build, such as another build using the same output directory"
+    )
+
+
+def test_copy_message_in_a_shared_log_does_not_hide_this_runs_error(
+    tmp_path, monkeypatch
+):
+    """Only this process's stdout says whether it copied a bitstream."""
+    script = _project(tmp_path, bitstream=False)
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    result = _clean_exit(
+        tmp_path,
+        "ERROR: Unqualified requester Vivado version 2023.2: build with 2026.1",
+        "Build completed successfully!",
+    )
+    monkeypatch.setattr(
+        vivado_error_reporter, "run_vivado_with_error_reporting", lambda *a, **k: result
+    )
+    _refuse_publish(monkeypatch)
+
+    with pytest.raises(BitstreamOutputError) as caught:
+        runner.run()
+
+    assert "the requester gate stopped the build" in str(caught.value)
+    assert "moved or deleted" not in str(caught.value)
+
+
+def test_missing_bitstream_ignores_another_runs_gate_in_the_shared_log(
+    tmp_path, monkeypatch
+):
+    """Errors read back from vivado_build.log are not blamed on this run."""
+    script = _project(tmp_path, bitstream=False)
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    shared = _clean_exit(
+        tmp_path,
+        "ERROR: Unqualified requester Vivado version 2023.2: build with 2026.1",
+    )
+    own = vivado_error_reporter.VivadoRunResult(
+        0,
+        shared.errors,
+        shared.warnings,
+        started_at_ns=0,
+        stdout_errors=[],
+        stdout_warnings=[],
+    )
+    monkeypatch.setattr(
+        vivado_error_reporter, "run_vivado_with_error_reporting", lambda *a, **k: own
+    )
+    _refuse_publish(monkeypatch)
+
+    with pytest.raises(BitstreamOutputError) as caught:
+        runner.run()
+
+    assert "requester" not in str(caught.value)
+    assert caught.value.vivado_diagnostics.gate is None
+    assert "the cause is unknown" in str(caught.value)
+
+
+def test_missing_bitstream_reports_this_runs_step_not_the_shared_logs(
+    tmp_path, monkeypatch
+):
+    """Another run's step and errors in shared logs are not reported as ours."""
+    script = _project(tmp_path, bitstream=False)
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    other = (
+        "Command: write_bitstream\n"
+        "ERROR: [DRC 23-20] Rule violation (NSTD-1) from the other build\n"
+        "ERROR: Bitstream generation failed\n"
+    )
+    (tmp_path / "vivado_build.log").write_text(other)
+    runs = tmp_path / "vivado_project" / "pcileech_pcileech_100t484_x1.runs"
+    (runs / "impl_1").mkdir(parents=True)
+    (runs / "impl_1" / "runme.log").write_text(other)
+    shared_errors, shared_warnings = (
+        vivado_error_reporter.VivadoErrorParser().parse_output(other)
+    )
+    own_errors, _ = vivado_error_reporter.VivadoErrorParser().parse_output(
+        "ERROR: [Synth 8-439] module 'missing_core' not found\n"
+    )
+    result = vivado_error_reporter.VivadoRunResult(
+        0,
+        shared_errors,
+        shared_warnings,
+        started_at_ns=0,
+        stdout_errors=own_errors,
+        stdout_warnings=[],
+        stdout_last_command="synth_design",
+    )
+    monkeypatch.setattr(
+        vivado_error_reporter, "run_vivado_with_error_reporting", lambda *a, **k: result
+    )
+    _refuse_publish(monkeypatch)
+
+    with pytest.raises(BitstreamOutputError) as caught:
+        runner.run()
+
+    assert str(caught.value) == (
+        "Vivado exited with status 0 and no bitstream is in output/: it "
+        "stopped at synth_design after 1 error(s); first: [Synth 8-439] "
+        "module 'missing_core' not found"
+    )
+    diagnostics = caught.value.vivado_diagnostics
+    assert diagnostics.last_step == "synth_design"
+    assert [e.id for e in diagnostics.errors] == ["Synth 8-439"]
+    assert "DRC 23-20" not in diagnostics.message_ids
+
+
+def test_monitor_records_the_last_command_on_stdout():
+    """The reporter keeps the last step this process itself printed."""
+
+    class Process:
+        stdout = io.StringIO(
+            "Command: synth_design -top pcileech_top\n"
+            "Command: opt_design\n"
+            "Finished.\n"
+        )
+
+    reporter = vivado_error_reporter.VivadoErrorReporter(use_colors=False)
+    reporter.monitor_vivado_process(Process(), poll=lambda: 0)
+    assert reporter.last_command == "opt_design"
+
+
+def test_monitor_notes_the_copy_message_on_stdout():
+    """Only the printed copy message counts, not Vivado's echo of the command."""
+
+    class Process:
+        stdout = io.StringIO(
+            '# puts "Build completed successfully!"\n' "Build completed successfully!\n"
+        )
+
+    reporter = vivado_error_reporter.VivadoErrorReporter(use_colors=False)
+    reporter.monitor_vivado_process(Process(), poll=lambda: 0)
+    assert reporter.bitstream_copied is True
+
+    echoed_only = vivado_error_reporter.VivadoErrorReporter(use_colors=False)
+    Process.stdout = io.StringIO('# puts "Build completed successfully!"\n')
+    echoed_only.monitor_vivado_process(Process(), poll=lambda: 0)
+    assert echoed_only.bitstream_copied is False
+
+
+def test_unreadable_bitstream_is_not_reported_missing(tmp_path, monkeypatch, caplog):
+    """An image that cannot be stat'ed is reported unreadable, not missing."""
+    script = _project(tmp_path)
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    _refuse_publish(monkeypatch)
+
+    class Unreadable(type(tmp_path)):
+        def stat(self, *args, **kwargs):
+            raise PermissionError(13, "Permission denied")
+
+    image = Unreadable(tmp_path / "output" / "pcileech_top.bit")
+    monkeypatch.setattr(vivado_runner, "bitstream_candidates", lambda root: (image,))
+
+    with caplog.at_level(logging.INFO), pytest.raises(BitstreamOutputError) as caught:
+        runner.run()
+
+    assert caught.value.problem == "unreadable"
+    assert caught.value.bitstreams == (image,)
+    assert str(caught.value) == (
+        "Vivado exited with status 0 but the bitstream in output/ cannot be "
+        "inspected: Permission denied"
+    )
+    assert str(image) in caplog.text and "permissions" in caplog.text
+
+
+def test_unlistable_output_directory_is_not_reported_missing(tmp_path, monkeypatch):
+    """An output/ that cannot be listed is reported unreadable, not missing."""
+    script = _project(tmp_path)
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    _refuse_publish(monkeypatch)
+    real_scandir = build_evidence.os.scandir
+
+    def scandir(path):
+        if Path(path) == tmp_path / "output":
+            raise PermissionError(13, "Permission denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr(build_evidence.os, "scandir", scandir)
+
+    with pytest.raises(BitstreamOutputError) as caught:
+        runner.run()
+
+    assert caught.value.problem == "unreadable"
+    assert caught.value.bitstreams == ()
+    assert "cannot be inspected: Permission denied" in str(caught.value)
+
+
+def test_bitstream_candidates_reports_a_read_error_while_listing(tmp_path, monkeypatch):
+    """A listing that fails part-way raises instead of looking empty."""
+    (tmp_path / "output").mkdir()
+    (tmp_path / "output" / "pcileech_top.bit").write_bytes(b"image")
+    real_scandir = build_evidence.os.scandir
+
+    class FailingListing:
+        def __init__(self, path):
+            self._entries = real_scandir(path)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._entries.close()
+
+        def __iter__(self):
+            raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(build_evidence.os, "scandir", FailingListing)
+    with pytest.raises(PermissionError):
+        build_evidence.bitstream_candidates(tmp_path)
+
+
+def test_bitstream_candidates_without_an_output_directory(tmp_path):
+    """Only a missing output/, or a file in its place, has no candidates."""
+    assert build_evidence.bitstream_candidates(tmp_path) == ()
+    (tmp_path / "output").write_text("not a directory")
+    assert build_evidence.bitstream_candidates(tmp_path) == ()
+    other = tmp_path / "other"
+    (other / "output").mkdir(parents=True)
+    (other / "output" / "b.bit").write_bytes(b"b")
+    (other / "output" / "a.bit").write_bytes(b"a")
+    (other / "output" / "notes.txt").write_text("x")
+    assert build_evidence.bitstream_candidates(other) == (
+        other / "output" / "a.bit",
+        other / "output" / "b.bit",
+    )
+
+
+def test_bitstream_vanishing_during_the_check_is_reported_missing(
+    tmp_path, monkeypatch
+):
+    """An image deleted between listing and stat is reported missing."""
+    script = _project(tmp_path)
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    _refuse_publish(monkeypatch)
+    image = tmp_path / "output" / "pcileech_top.bit"
+    monkeypatch.setattr(vivado_runner, "bitstream_candidates", lambda root: (image,))
+    image.unlink()
+
+    with pytest.raises(BitstreamOutputError) as caught:
+        runner.run()
+
+    assert caught.value.problem == "missing"
+
+
+def test_leftover_bitstreams_are_listed_and_refused(tmp_path, monkeypatch, caplog):
+    """Extra images are logged by path and refused, and none are deleted."""
+    script = _project(tmp_path)
+    leftover = tmp_path / "output" / "other_build.bit"
+    leftover.write_bytes(b"someone else's image")
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    _refuse_publish(monkeypatch)
+
+    with caplog.at_level(logging.INFO), pytest.raises(BitstreamOutputError) as caught:
+        runner.run()
+
+    error = caught.value
+    assert error.problem == "multiple"
+    assert error.bitstreams == (leftover, tmp_path / "output" / "pcileech_top.bit")
+    assert str(error) == (
+        "Found 2 bitstreams in output/ after Vivado exited; expected exactly "
+        "one from this run. The output directory has leftover images from "
+        "another build"
+    )
+    # Names stay out of the message (and telemetry) but are logged locally.
+    assert "other_build" not in str(error)
+    assert str(leftover) in caplog.text
+    assert str(tmp_path / "output" / "pcileech_top.bit") in caplog.text
+    # Refusing is not cleaning: nothing is deleted.
+    assert leftover.read_bytes() == b"someone else's image"
+    assert not (tmp_path / "output" / "build_result.json").exists()
+
+
+def test_empty_bitstream_is_refused(tmp_path, monkeypatch, caplog):
+    """A zero-byte image is refused before post-build verification."""
+    script = _project(tmp_path, bitstream=False)
+    image = tmp_path / "output" / "pcileech_top.bit"
+    image.write_bytes(b"")
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    _refuse_publish(monkeypatch)
+
+    with caplog.at_level(logging.INFO), pytest.raises(BitstreamOutputError) as caught:
+        runner.run()
+
+    assert caught.value.problem == "empty"
+    assert caught.value.bitstreams == (image,)
+    assert "empty or not a regular file" in str(caught.value)
+    assert str(image) in caplog.text and "Do not flash it" in caplog.text
+
+
+def test_one_good_bitstream_still_goes_through_publication(tmp_path, monkeypatch):
+    """A single nonempty image still reaches post-build verification."""
+    script = _project(tmp_path)
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    published = []
+    monkeypatch.setattr(vivado_runner, "record_build_success", published.append)
+    monkeypatch.setattr(telemetry, "is_enabled", lambda: False)
+
+    runner.run()
+
+    assert published == [script]
+
+
+def test_bitstream_output_error_survives_pickle_and_copy():
+    """Every field comes back, so the error crosses process boundaries intact."""
+    image = Path("output/pcileech_top.bit")
+    error = BitstreamOutputError("two images", problem="multiple", bitstreams=[image])
+    error.vivado_diagnostics = VivadoDiagnostics(exit_code=0, gate="requester")
+
+    for clone in (pickle.loads(pickle.dumps(error)), copy.copy(error)):
+        assert type(clone) is BitstreamOutputError
+        assert str(clone) == "two images"
+        assert clone.problem == "multiple"
+        assert clone.bitstreams == (image,)
+        assert clone.vivado_diagnostics == error.vivado_diagnostics

@@ -1070,6 +1070,24 @@ def test_vivado_environment_timer_only_times_out_after_kill(
     assert result.exit_code == (-1 if state == "running" else 0)
 
 
+def test_vivado_result_keeps_this_runs_stdout_messages(tmp_path, batch_process):
+    """A shared vivado_build.log can replace errors; stdout's own are kept."""
+
+    def monitor(process, poll):
+        # Another run sharing output/ writes the log while this one runs.
+        (tmp_path / "vivado_build.log").write_text(
+            "ERROR: [Synth 8-439] module 'other_core' not found\n"
+        )
+        return 0, [], []
+
+    VivadoErrorReporter.monitor_vivado_process.side_effect = monitor
+    result = rep_mod.run_vivado_with_error_reporting(
+        tmp_path / "build_all.tcl", tmp_path, "vivado"
+    )
+    assert [e.message_id for e in result.errors] == ["Synth 8-439"]
+    assert result.stdout_errors == [] and result.stdout_warnings == []
+
+
 def test_vivado_monitor_failure_terminates_before_wait(tmp_path, batch_process):
     """Terminate an undrained process and preserve failure even on exit zero."""
     VivadoErrorReporter.monitor_vivado_process.return_value = (-1, [], [])

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .vivado_error_reporter import (
+    COMMAND_LINE,
     ErrorSeverity,
     RUN_FAILURE_STEPS,
     VivadoErrorParser,
@@ -279,13 +280,17 @@ def _utilization_report(
     return None
 
 
-def _last_step(log: str) -> str:
-    command = None
-    for match in re.finditer(r"^[ \t]*Command:[ \t]+(\w+)", log, re.MULTILINE):
-        command = match[1]
+def _step_name(command: str | None) -> str:
     if command in SETUP_COMMANDS:
         return "setup"
     return command if command in STEPS else "unknown"
+
+
+def _last_step(log: str) -> str:
+    command = None
+    for match in COMMAND_LINE.finditer(log):
+        command = match[1]
+    return _step_name(command)
 
 
 def build_vivado_diagnostics(
@@ -296,13 +301,33 @@ def build_vivado_diagnostics(
     board: str,
     part: str | None,
     jobs: int | None,
+    failed: bool | None = None,
+    own_output: bool = False,
 ) -> VivadoDiagnostics:
-    """Collect current batch, tool-run and report diagnostics."""
+    """Collect current batch, tool-run and report diagnostics.
+
+    ``failed`` defaults to a nonzero exit status. Pass True for a run that
+    exited 0 without a bitstream, so its gate and errors are still reported.
+    ``own_output`` takes the step and messages from this process's stdout
+    only and reads no log or report, since another run sharing ``output/``
+    may have written them.
+    """
+    failed = result.exit_code != 0 if failed is None else failed
     started = result.started_at_ns
     runs = build_dir / "vivado_project" / f"pcileech_{board}.runs"
-    log = _read_report(output_dir / "vivado_build.log", started)
-    last_step = _last_step(log)
-    messages, warnings = result.errors, result.warnings
+    if own_output:
+        last_step = _step_name(result.stdout_last_command)
+        messages = (
+            result.errors if result.stdout_errors is None else result.stdout_errors
+        )
+        warnings = (
+            result.warnings
+            if result.stdout_warnings is None
+            else result.stdout_warnings
+        )
+    else:
+        last_step = _last_step(_read_report(output_dir / "vivado_build.log", started))
+        messages, warnings = result.errors, result.warnings
     gate = gate_message = None
     failed_step = None
     for error in messages:
@@ -312,7 +337,7 @@ def build_vivado_diagnostics(
                 gate, gate_message = classification, error.message
             failed_step = RUN_FAILURE_STEPS.get(error.message, failed_step)
 
-    if result.exit_code == 0:
+    if not failed:
         gate = gate_message = None
     elif result.monitor_failed:
         last_step = "unknown"
@@ -326,7 +351,7 @@ def build_vivado_diagnostics(
     ):
         # Project-mode tool errors may exist only in the child run log.
         names = ("synth_1",) if failed_step == "synth_design" else ("impl_1", "synth_1")
-        for name in names:
+        for name in () if own_output else names:
             child_log = _read_report(runs / name / "runme.log", started)
             if not child_log:
                 continue
@@ -362,8 +387,7 @@ def build_vivado_diagnostics(
             Counter(
                 e.message_id
                 for e in messages
-                if e.message_id
-                and (result.exit_code != 0 or e.severity == ErrorSeverity.CRITICAL)
+                if e.message_id and (failed or e.severity == ErrorSeverity.CRITICAL)
             )
         ),
         errors=tuple(
@@ -374,11 +398,15 @@ def build_vivado_diagnostics(
         ),
         part=part,
         jobs=jobs,
-        timing=_timing_report(build_dir / "reports" / "timing_summary.rpt", started),
-        utilization=_utilization_report(runs, started),
+        timing=(
+            None
+            if own_output
+            else _timing_report(build_dir / "reports" / "timing_summary.rpt", started)
+        ),
+        utilization=None if own_output else _utilization_report(runs, started),
         cdc=(
             _cdc_report(build_dir / "reports" / "cdc.rpt", started)
-            if gate == "cdc"
+            if gate == "cdc" and not own_output
             else None
         ),
     )
