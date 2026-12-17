@@ -766,7 +766,6 @@ def _tolerate_unencodable_output() -> None:
 
 def create_parser():
     """Create the main argument parser with subcommands."""
-
     parser = argparse.ArgumentParser(
         prog="pcileech",
         description="PCILeech Firmware Generator - Unified Entry Point",
