@@ -550,6 +550,10 @@ def test_msix_manager_preload_data_success(valid_bdf, mock_logger):
     config_path = CONFIG_SPACE_PATH_TEMPLATE.format(valid_bdf)
 
     with (
+        # No configured capture: exercise the live sysfs path.
+        mock.patch(
+            "pcileechfwgenerator.build.load_configured_snapshot", return_value=None
+        ),
         mock.patch("os.path.exists", return_value=True),
         mock.patch.object(
             manager, "_read_config_space", return_value=b"\xde\xad\xbe\xef"
@@ -588,6 +592,10 @@ def test_msix_manager_preload_data_no_msix(valid_bdf, mock_logger):
 
     # Mock config space path existence and read_config_space
     with (
+        # No configured capture: exercise the live sysfs path.
+        mock.patch(
+            "pcileechfwgenerator.build.load_configured_snapshot", return_value=None
+        ),
         mock.patch("os.path.exists", return_value=True),
         mock.patch.object(
             manager, "_read_config_space", return_value=b"\xde\xad\xbe\xef"
@@ -612,6 +620,10 @@ def test_msix_manager_preload_data_exception(valid_bdf, mock_logger):
 
     # Mock config space path existence but raise exception in read_config_space
     with (
+        # No configured capture: exercise the live sysfs path.
+        mock.patch(
+            "pcileechfwgenerator.build.load_configured_snapshot", return_value=None
+        ),
         mock.patch("os.path.exists", return_value=True),
         mock.patch.object(
             manager, "_read_config_space", side_effect=IOError("Test error")
