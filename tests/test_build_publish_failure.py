@@ -866,3 +866,42 @@ def test_runner_ignores_a_stale_policy_outside_the_manifest(tmp_path, monkeypatc
     runner, launches = _preflight_runner(tmp_path, monkeypatch, script, "2024.2")
     runner.run()
     assert len(launches) == 1
+
+
+def test_runner_treats_a_failing_version_probe_as_unknown(tmp_path, monkeypatch):
+    """A probe that raises leaves the launch and Tcl guard to report."""
+    script = _qualified_project(tmp_path, "2026.2")
+    runner, launches = _preflight_runner(tmp_path, monkeypatch, script, "2026.2")
+
+    def broken(exe):
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad byte")
+
+    monkeypatch.setattr(vivado_utils, "get_vivado_version", broken)
+    runner.run()
+    assert len(launches) == 1
+
+
+def test_runner_trusts_a_readable_version_over_the_path(tmp_path, monkeypatch, caplog):
+    """A 2026.2 executable under a 2025.2 directory builds without a warning."""
+    script = _qualified_project(tmp_path, "2026.2")
+    runner, launches = _preflight_runner(
+        tmp_path, monkeypatch, script, "2026.2", path="/tools/Xilinx/2025.2/Vivado"
+    )
+    with caplog.at_level(logging.WARNING):
+        runner.run()
+    assert len(launches) == 1
+    assert "install path suggests" not in caplog.text
+
+
+def test_runner_probes_a_relative_vivado_from_the_output_dir(tmp_path, monkeypatch):
+    """The launcher runs Vivado with cwd=output_dir; probe the same file."""
+    script = _qualified_project(tmp_path, "2026.2")
+    runner, _ = _preflight_runner(
+        tmp_path, monkeypatch, script, "2026.2", path="rel/Vivado"
+    )
+    probed = []
+    monkeypatch.setattr(
+        vivado_utils, "get_vivado_version", lambda exe: probed.append(exe) or "2026.2"
+    )
+    runner.run()
+    assert probed == [str(tmp_path / "rel" / "Vivado" / "bin" / "vivado")]

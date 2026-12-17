@@ -492,7 +492,10 @@ class VivadoRunner:
         one guessed from the install path, is left to the Tcl guard.
         """
         from .requester_plan import POLICY_JSON
-        from .requester_qualification import startup_vivado_version_error
+        from .requester_qualification import (
+            parse_vivado_version,
+            startup_vivado_version_error,
+        )
         from .vivado_utils import get_vivado_version
 
         if not any(item.path == POLICY_JSON for item in manifest.artifacts):
@@ -503,12 +506,22 @@ class VivadoRunner:
             return
         if not isinstance(policy, dict) or not policy.get("startup_qualification"):
             return
-        error = startup_vivado_version_error(get_vivado_version(self.vivado_executable))
+        # Probe the executable the launcher runs: it starts Vivado with
+        # cwd=output_dir, so a relative path resolves from there.
+        executable = Path(self.vivado_executable)
+        if not executable.is_absolute():
+            executable = Path(self.output_dir) / executable
+        try:
+            version = get_vivado_version(str(executable))
+        except Exception:  # noqa: BLE001 - an unreadable probe is "unknown"
+            version = "unknown"
+        error = startup_vivado_version_error(version)
         if error is not None:
             log_error_safe(self.logger, error, prefix=self.prefix)
             raise VivadoIntegrationError(error)
-        guess = startup_vivado_version_error(self.vivado_version)
-        if guess is not None:
+        if parse_vivado_version(version) is not None:
+            return
+        if startup_vivado_version_error(self.vivado_version) is not None:
             log_warning_safe(
                 self.logger,
                 safe_format(
