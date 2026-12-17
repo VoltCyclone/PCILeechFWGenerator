@@ -17,7 +17,11 @@ from pcileechfwgenerator.exceptions import (
 )
 from pcileechfwgenerator.vivado_handling import build_evidence
 from pcileechfwgenerator.vivado_handling import pcileech_build_integration as pbi
-from pcileechfwgenerator.vivado_handling import vivado_error_reporter, vivado_runner
+from pcileechfwgenerator.vivado_handling import (
+    vivado_error_reporter,
+    vivado_runner,
+    vivado_utils,
+)
 from pcileechfwgenerator.vivado_handling.build_evidence import (
     record_build_success,
     write_build_manifest,
@@ -793,3 +797,72 @@ def test_bitstream_output_error_survives_pickle_and_copy():
         assert clone.problem == "multiple"
         assert clone.bitstreams == (image,)
         assert clone.vivado_diagnostics == error.vivado_diagnostics
+
+
+def _preflight_runner(tmp_path, monkeypatch, script, executable_version, path=None):
+    """Return a runner whose Vivado reports *executable_version*, and launches."""
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    if path is not None:
+        runner = vivado_runner.VivadoRunner("pcileech_100t484_x1", tmp_path, path)
+        monkeypatch.setattr(runner, "_prepare_ip_artifacts", lambda: None)
+        monkeypatch.setattr(runner, "_is_running_in_container", lambda: False)
+    monkeypatch.setattr(
+        vivado_utils, "get_vivado_version", lambda exe: executable_version
+    )
+    launches = []
+
+    def vivado(*args, **kwargs):
+        launches.append(args)
+        return SimpleNamespace(exit_code=0, timed_out=False)
+
+    monkeypatch.setattr(
+        vivado_error_reporter, "run_vivado_with_error_reporting", vivado
+    )
+    return runner, launches
+
+
+@pytest.mark.parametrize("version", ["2024.2", "2025.2", "2023.2"])
+def test_runner_refuses_older_vivado_before_launch(tmp_path, monkeypatch, version):
+    """A known Vivado older than 2026.1 stops before Vivado launches."""
+    script = _qualified_project(tmp_path, "2026.1")
+    runner, launches = _preflight_runner(tmp_path, monkeypatch, script, version)
+    with pytest.raises(vivado_runner.VivadoIntegrationError) as caught:
+        runner.run()
+    message = str(caught.value)
+    assert message.startswith(f"Unqualified requester Vivado version {version}:")
+    assert "Build with Vivado 2026.1 or newer." in message
+    assert launches == []
+
+
+@pytest.mark.parametrize("version", ["2026.1", "2026.1.1", "2026.2", "unknown"])
+def test_runner_launches_newer_or_unknown_vivado(tmp_path, monkeypatch, version):
+    """Unknown passes here: the Tcl guard inside Vivado stays authoritative."""
+    script = _qualified_project(tmp_path, "2026.2")
+    runner, launches = _preflight_runner(tmp_path, monkeypatch, script, version)
+    runner.run()
+    assert len(launches) == 1
+
+
+def test_runner_only_warns_on_a_version_guessed_from_the_path(
+    tmp_path, monkeypatch, caplog
+):
+    """A directory name alone never refuses; the Tcl guard decides."""
+    script = _qualified_project(tmp_path, "2026.2")
+    runner, launches = _preflight_runner(
+        tmp_path, monkeypatch, script, "unknown", path="/tools/Xilinx/2025.2/Vivado"
+    )
+    with caplog.at_level(logging.WARNING):
+        runner.run()
+    assert len(launches) == 1
+    assert "install path suggests 2025.2" in caplog.text
+
+
+def test_runner_ignores_a_stale_policy_outside_the_manifest(tmp_path, monkeypatch):
+    """A policy left by an earlier board's build doesn't apply to this one."""
+    script = _project(tmp_path)
+    (tmp_path / "requester_policy.json").write_text(
+        json.dumps({"startup_qualification": {"qualification_id": "stale"}})
+    )
+    runner, launches = _preflight_runner(tmp_path, monkeypatch, script, "2024.2")
+    runner.run()
+    assert len(launches) == 1
