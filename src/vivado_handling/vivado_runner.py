@@ -6,6 +6,7 @@ A streamlined class that handles Vivado execution with minimal overhead,
 designed to replace the complex container-based approach.
 """
 
+import dataclasses
 import logging
 import os
 import shlex
@@ -405,6 +406,16 @@ class VivadoRunner:
         self, result, manifest, build_dir: Path
     ) -> BitstreamOutputError:
         """Report the gate or first Vivado error behind a missing bitstream."""
+        # Diagnose from this process's own stdout: vivado_build.log may have
+        # been written by another run sharing output/, and blaming its gate
+        # here would be wrong.
+        own_errors = getattr(result, "stdout_errors", None)
+        if own_errors is not None and dataclasses.is_dataclass(result):
+            result = dataclasses.replace(
+                result,
+                errors=own_errors,
+                warnings=getattr(result, "stdout_warnings", None) or [],
+            )
         try:
             diagnostics = build_vivado_diagnostics(
                 result,

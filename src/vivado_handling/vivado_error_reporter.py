@@ -181,6 +181,11 @@ class VivadoRunResult:
     launch_error: str | None = None
     # This process printed BITSTREAM_COPIED_MARKER on its own stdout.
     reported_bitstream_copy: bool = False
+    # Messages from this process's own stdout, before vivado_build.log (which
+    # another run sharing output/ may have written) replaced them. None when
+    # the result was not built from a monitored process: use errors/warnings.
+    stdout_errors: list[VivadoError] | None = None
+    stdout_warnings: list[VivadoError] | None = None
 
 
 def _launch_error_text(exc: OSError) -> str:
@@ -1136,6 +1141,7 @@ def run_vivado_with_error_reporting(
         if forward_term:
             signal.signal(signal.SIGTERM, previous_term_handler)
 
+    stdout_errors, stdout_warnings = errors, warnings
     if _current_log(log_file, started_at_ns):
         log_errors, log_warnings = reporter.parser.parse_log_file(log_file)
         # Preserve stdout-only Tcl failures if the killed child could not
@@ -1168,6 +1174,8 @@ def run_vivado_with_error_reporting(
         started_at_ns,
         monitor_failed,
         reported_bitstream_copy=reporter.bitstream_copied,
+        stdout_errors=stdout_errors,
+        stdout_warnings=stdout_warnings,
     )
 
 

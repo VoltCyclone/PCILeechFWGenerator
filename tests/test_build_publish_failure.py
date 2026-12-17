@@ -476,6 +476,37 @@ def test_copy_message_in_a_shared_log_does_not_hide_this_runs_error(
     assert "moved or deleted" not in str(caught.value)
 
 
+def test_missing_bitstream_ignores_another_runs_gate_in_the_shared_log(
+    tmp_path, monkeypatch
+):
+    """Errors read back from vivado_build.log are not blamed on this run."""
+    script = _project(tmp_path, bitstream=False)
+    runner = _runner_reaching_publish(tmp_path, monkeypatch, script)
+    shared = _clean_exit(
+        tmp_path,
+        "ERROR: Unqualified requester Vivado version 2023.2: build with 2026.1",
+    )
+    own = vivado_error_reporter.VivadoRunResult(
+        0,
+        shared.errors,
+        shared.warnings,
+        started_at_ns=0,
+        stdout_errors=[],
+        stdout_warnings=[],
+    )
+    monkeypatch.setattr(
+        vivado_error_reporter, "run_vivado_with_error_reporting", lambda *a, **k: own
+    )
+    _refuse_publish(monkeypatch)
+
+    with pytest.raises(BitstreamOutputError) as caught:
+        runner.run()
+
+    assert "requester" not in str(caught.value)
+    assert caught.value.vivado_diagnostics.gate is None
+    assert "Vivado logged no error" in str(caught.value)
+
+
 def test_monitor_notes_the_copy_message_on_stdout():
     """Only the printed copy message counts, not Vivado's echo of the command."""
 
