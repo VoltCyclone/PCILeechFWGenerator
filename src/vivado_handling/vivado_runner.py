@@ -11,6 +11,7 @@ import logging
 import os
 import shlex
 import stat
+import typing
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -28,7 +29,6 @@ from .build_evidence import (
     PORTABLE_BEGIN_RUN,
     PORTABLE_INPUT_CHECK,
     PORTABLE_PUBLISH_RESULT,
-    BuildInputManifest,
     bitstream_candidates,
     record_build_success,
     verify_build_manifest,
@@ -40,6 +40,9 @@ from .vivado_diagnostics import (
     VivadoDiagnostics,
     build_vivado_diagnostics,
 )
+
+if typing.TYPE_CHECKING:
+    from .build_evidence import BuildInputManifest
 
 
 class VivadoIntegrationError(Exception):
@@ -482,7 +485,7 @@ class VivadoRunner:
         return error
 
     def _preflight_startup_vivado_version(
-        self, build_dir: Path, manifest: BuildInputManifest
+        self, build_dir: Path, manifest: "BuildInputManifest"
     ) -> None:
         """Refuse a known-older Vivado for a startup-qualified donor up front.
 
