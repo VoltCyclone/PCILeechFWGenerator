@@ -31,6 +31,12 @@ QUALIFIED_STARTUP_SOURCES: dict[str, dict[str, str]] = {
         ),
     },
 }
+# The startup controller was qualified on the pcie_7x core that Vivado 2026.1
+# generates (pcie_7x 3.3 core revision 27). Older releases ship older revisions
+# with different XDC CDC/DRC waivers, so they stay unqualified; newer releases
+# are allowed. The build checks both the Vivado version and the core revision.
+MIN_STARTUP_VIVADO = "2026.1"
+MIN_STARTUP_PCIE_7X_REVISION = 27
 # The exact target each board's qualification is bound to.
 STARTUP_TARGETS: dict[str, dict[str, str]] = {
     "pcileech_100t484_x1": {

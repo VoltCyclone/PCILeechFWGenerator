@@ -71,6 +71,8 @@ def run_qualified(
     props = {
         "PART": "xc7a100tfgg484-1",
         "IPDEF": "xilinx.com:ip:pcie_7x:3.3",
+        # Vivado 2026.1 ships pcie_7x 3.3 Rev 27 (probed on a real install).
+        "CORE_REVISION": "27",
         "top": "pcileech_100t484_x1_top",
         "CONFIG.Link_Speed": "2.5_GT/s",
         "CONFIG.Maximum_Link_Width": "X1",
@@ -202,6 +204,14 @@ def test_no_policy_retains_strict_readback(qualified):
         {"CONFIG.User_Clk_Freq": "125"},
         {"IPDEF": "xilinx.com:ip:pcie_7x:3.2"},
         {"tool_version": "2025.2"},
+        {"tool_version": "2024.2"},
+        {"tool_version": "2026.0"},
+        {"tool_version": "2026.1_AR1"},
+        {"tool_version": ""},
+        {"CORE_REVISION": "26"},
+        {"CORE_REVISION": "20"},
+        {"CORE_REVISION": ""},
+        {"CORE_REVISION": "27a"},
         {"CONFIG.Interface_Width": "128_bit"},
         {"CONFIG.Device_Port_Type": "Root_Port_of_PCI_Express_Root_Complex"},
         {"CONFIG.Extended_Tag_Field": "true"},
@@ -218,6 +228,28 @@ def test_no_policy_retains_strict_readback(qualified):
 def test_unqualified_live_target_or_unknown_readback_refuses(qualified, changes):
     result = run_qualified(qualified, changes=changes)
     assert result.returncode != 0, result.stdout
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"tool_version": "2026.1.1"},
+        {"tool_version": "2026.2"},
+        {"tool_version": "2027.1", "CORE_REVISION": "28"},
+    ],
+)
+def test_newer_vivado_is_qualified(qualified, changes):
+    """Vivado 2026.1 or newer with pcie_7x Rev 27 or newer passes the guard."""
+    result = run_qualified(qualified, changes=changes)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_older_vivado_names_the_version_to_install(qualified):
+    """The refusal names the found version and what to install."""
+    result = run_qualified(qualified, changes={"tool_version": "2024.2"})
+    assert result.returncode != 0
+    assert "Unqualified requester Vivado version 2024.2:" in result.stderr
+    assert "Build with Vivado 2026.1 or newer." in result.stderr
 
 
 def test_qualified_policy_does_not_hide_setter_failure(qualified):

@@ -38,7 +38,7 @@ A build has three stages:
 - Python 3.11 or newer
 - A donor PCIe card (an inexpensive NIC, sound card or capture card works)
 - A PCILeech FPGA board from the [list below](#supported-boards)
-- Xilinx Vivado, only for stage 3. Vivado 2026.1 and newer need a license even for the free tier (generate a free one from AMD, or use 2025.2, which runs without one).
+- Xilinx Vivado, only for stage 3. Vivado 2026.1 and newer need a license even for the free tier (generate a free one from AMD, or use 2025.2, which runs without one). On the CaptainDMA 75T and 100T boards, a donor that advertises every completion-timeout range and Completion Timeout Disable needs Vivado 2026.1 or newer; 2025.2 can't build it.
 - Optional: Podman, to run the generate stage in a container
 
 ## Supported boards
@@ -200,6 +200,7 @@ Board coverage and limits are in [MSI-X and Requester Support](https://pcileechf
 | `No module named 'textual'` | `pip install "pcileechfwgenerator[tui]"` |
 | Permission denied, or VFIO errors | Run through `pcileech-sudo`, and run `sudo modprobe vfio vfio-pci` |
 | Vivado says no valid license was found | Generate a free license for 2026.1+, or use Vivado 2025.2 |
+| `Unqualified requester Vivado version` | This donor needs Vivado 2026.1 or newer. Install it and generate a free license |
 | `usbloader not found in PATH` | `pcileech flash` is only for LambdaConcept boards. Flash any other board (CaptainDMA, ZDMA, ...) by loading the `.bit` in its vendor's tool. For a LambdaConcept board, install `usbloader` somewhere root's PATH can find it, such as `/usr/local/bin` |
 | "No boards available" in a source checkout | `git submodule update --init --recursive` |
 | TUI refuses an older saved profile | Open the profile, reset the settings it lists to their defaults, and save |

@@ -78,6 +78,43 @@ SPECIAL_FILE_EXTENSIONS = {".coe", ".hex"}
 SYSTEMVERILOG_EXTENSION = ".sv"
 
 
+def _preflight_startup_vivado_version(
+    output_dir: Union[str, Path],
+    vivado_path: str,
+    detected_version: Optional[str],
+    logger: logging.Logger,
+) -> None:
+    """Fail fast when a startup-qualified build would hit an old Vivado.
+
+    Advisory only: the Tcl guard inside Vivado stays authoritative. An
+    unknown version passes here and is checked there.
+    """
+    from .vivado_handling.requester_plan import POLICY_JSON
+    from .vivado_handling.requester_qualification import (
+        startup_vivado_version_error,
+    )
+
+    policy_file = Path(output_dir) / POLICY_JSON
+    try:
+        policy = json.loads(policy_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(policy, dict) or not policy.get("startup_qualification"):
+        return
+    version = detected_version
+    if not version or version == "unknown":
+        from .vivado_handling.vivado_utils import _detect_version, get_vivado_version
+
+        version = get_vivado_version(str(Path(vivado_path) / "bin" / "vivado"))
+        if version == "unknown":
+            version = _detect_version(Path(vivado_path))
+    error = startup_vivado_version_error(version)
+    if error is None:
+        return
+    log_error_safe(logger, error, prefix="VIVADO")
+    raise VivadoIntegrationError(error)
+
+
 def _as_int(value: Union[int, str], field: str) -> int:
     """Normalize numeric identifier that may be int, hex (0x) or decimal string."""
     if isinstance(value, int):
@@ -1613,6 +1650,7 @@ class FirmwareBuilder:
         except ImportError as e:
             raise VivadoIntegrationError("Vivado handling modules not available") from e
 
+        detected_version: Optional[str] = None
         if self.config.vivado_path:
             vivado_path = self.config.vivado_path
             log_info_safe(
@@ -1642,11 +1680,16 @@ class FirmwareBuilder:
             #       /tools/Xilinx/2025.1/Vivado
             vivado_exe_path = Path(vivado_info["executable"])
             vivado_path = str(vivado_exe_path.parent.parent)
+            detected_version = vivado_info.get("version")
             log_info_safe(
                 self.logger,
                 safe_format("Auto-detected Vivado at: {path}", path=vivado_path),
                 prefix="VIVADO",
             )
+
+        _preflight_startup_vivado_version(
+            self.config.output_dir, vivado_path, detected_version, self.logger
+        )
 
         runner = VivadoRunner(
             board=self.config.board,

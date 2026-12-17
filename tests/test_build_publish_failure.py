@@ -84,8 +84,7 @@ def test_unexpected_script_traceback_reports_its_final_line(tmp_path):
     assert not (tmp_path / "output" / "build_result.json").exists()
 
 
-def test_qualified_plan_on_other_vivado_names_the_scope_gate(tmp_path):
-    """Hypothesis (b): reached only if the Tcl version guard did not run."""
+def _qualified_project(tmp_path, tool_version):
     from pcileechfwgenerator.device_clone.requester_tracking import (
         startup_qualification_for,
     )
@@ -112,7 +111,7 @@ def test_qualified_plan_on_other_vivado_names_the_scope_gate(tmp_path):
     (tmp_path / "output").mkdir()
     (tmp_path / "output" / "top.bit").write_bytes(b"image")
     (tmp_path / "reports").mkdir()
-    (tmp_path / "reports" / "tool_version.txt").write_text("2026.2\n")
+    (tmp_path / "reports" / "tool_version.txt").write_text(tool_version + "\n")
     (tmp_path / "requester_plan_resolved.json").write_text(
         json.dumps(
             policy
@@ -126,11 +125,32 @@ def test_qualified_plan_on_other_vivado_names_the_scope_gate(tmp_path):
             }
         )
     )
+    return script
+
+
+@pytest.mark.parametrize(
+    "tool_version", ["2025.2", "2024.2", "2026.0", "2026.1_AR1", "v2026.1", ""]
+)
+def test_qualified_plan_on_older_or_unparseable_vivado_names_the_scope_gate(
+    tmp_path, tool_version
+):
+    """Hypothesis (b): reached only if the Tcl version guard did not run."""
+    script = _qualified_project(tmp_path, tool_version)
     with pytest.raises(BuildPublishError) as caught:
         record_build_success(script)
     assert caught.value.reason == (
         "Requester plan is outside startup qualification scope"
     )
+
+
+@pytest.mark.parametrize("tool_version", ["2026.1", "2026.1.1", "2026.2", "2027.1"])
+def test_qualified_plan_publishes_on_vivado_2026_1_or_newer(tmp_path, tool_version):
+    """2026.1 and every newer release publish a startup-qualified build."""
+    script = _qualified_project(tmp_path, tool_version)
+    record_build_success(script)
+    record = json.loads((tmp_path / "output" / "build_result.json").read_text())
+    assert record["tool_version"] == tool_version
+    assert record["requester"]["model_evidence"]
 
 
 def test_telemetry_reports_the_reason_not_the_command_line():
@@ -259,8 +279,10 @@ def test_requester_version_gate_says_what_to_install():
     qualification = startup_qualification_for("pcileech_100t484_x1")
     tcl = startup_qualification_guard_tcl(qualification, ip_variable="$ip")
     # The found version is interpolated, and the gate classifier still matches.
-    assert "Unqualified requester Vivado version [version -short]:" in tcl
-    assert "Build with Vivado 2026.1." in tcl
+    assert "Unqualified requester Vivado version $_startup_vivado:" in tcl
+    assert "Build with Vivado 2026.1 or newer." in tcl
+    assert "package vcompare $_startup_vivado 2026.1" in tcl
+    assert "get_property CORE_REVISION $_startup_ip" in tcl
 
 
 def test_missing_vivado_binary_reports_the_launch_error(tmp_path):

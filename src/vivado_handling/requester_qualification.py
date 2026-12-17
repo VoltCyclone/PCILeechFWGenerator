@@ -2,10 +2,48 @@
 
 import hashlib
 import json
+import re
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable, Optional, Tuple
 
 from ..device_clone import requester_tracking as models
+
+MIN_STARTUP_VIVADO = models.MIN_STARTUP_VIVADO
+MIN_STARTUP_PCIE_7X_REVISION = models.MIN_STARTUP_PCIE_7X_REVISION
+_MIN_STARTUP_VIVADO_PARTS = tuple(int(p) for p in MIN_STARTUP_VIVADO.split("."))
+_VERSION_RE = re.compile(r"[0-9]+(?:\.[0-9]+)+")
+
+
+def parse_vivado_version(text: object) -> Optional[Tuple[int, ...]]:
+    """Return a Vivado version like 2026.1 or 2026.1.1 as ints, else None."""
+    if not isinstance(text, str):
+        return None
+    text = text.strip().lstrip("v")
+    if not _VERSION_RE.fullmatch(text):
+        return None
+    return tuple(int(part) for part in text.split("."))
+
+
+def startup_vivado_version_error(version: object) -> Optional[str]:
+    """Return the guard message for a known Vivado older than 2026.1.
+
+    An unknown or unparseable version returns None: the Tcl guard inside
+    Vivado is authoritative and fails closed on it.
+    """
+    parsed = parse_vivado_version(version)
+    if parsed is None or parsed >= _MIN_STARTUP_VIVADO_PARTS:
+        return None
+    return unqualified_vivado_message(str(version).strip())
+
+
+def unqualified_vivado_message(version: str) -> str:
+    """Return the message shared by the Python preflight and the Tcl guard."""
+    return (
+        f"Unqualified requester Vivado version {version}: this donor's "
+        "completion-timeout capability needs the startup controller qualified "
+        f"on Vivado {MIN_STARTUP_VIVADO} or newer. Build with Vivado "
+        f"{MIN_STARTUP_VIVADO} or newer."
+    )
 
 
 def qualify_staged_startup(
@@ -55,13 +93,23 @@ def startup_qualification_guard_tcl(
     return (
         f"set _startup_ip {ip_variable}\n"
         # The DRP startup controller was qualified against the pcie_7x core
-        # that Vivado 2026.1 generates. Say so, so users know what to install.
-        'if {[version -short] ne "2026.1"} '
-        '{error "Unqualified requester Vivado version [version -short]: this '
-        "donor's completion-timeout capability needs the startup controller "
-        'qualified on Vivado 2026.1. Build with Vivado 2026.1."}\n'
+        # that Vivado 2026.1 generates. Newer releases are allowed; older ones
+        # and unparseable version strings are refused. Say which version to
+        # install.
+        "set _startup_vivado [version -short]\n"
+        "if {![regexp {^[0-9]+(\\.[0-9]+)+$} $_startup_vivado] || "
+        f"[package vcompare $_startup_vivado {MIN_STARTUP_VIVADO}] < 0}} "
+        f'{{error "{unqualified_vivado_message("$_startup_vivado")}"}}\n'
         'if {[get_property IPDEF $_startup_ip] ne "xilinx.com:ip:pcie_7x:3.3"} '
         '{error "Unqualified requester IP version"}\n'
+        # pcie_7x has been 3.3 since 2016.2, so the IPDEF alone says little.
+        # The core revision is what changes between releases (2026.1: Rev 27).
+        "set _startup_rev [get_property CORE_REVISION $_startup_ip]\n"
+        "if {![string is integer -strict $_startup_rev] || "
+        f"$_startup_rev < {MIN_STARTUP_PCIE_7X_REVISION}}} "
+        '{error "Unqualified requester IP version: pcie_7x core revision '
+        f"$_startup_rev, need {MIN_STARTUP_PCIE_7X_REVISION} or newer "
+        f'(Vivado {MIN_STARTUP_VIVADO} or newer)"}}\n'
         f'if {{[get_property PART [current_project]] ne "{target["part"]}"}} '
         '{error "Unqualified requester FPGA part"}\n'
         "if {[get_property top [get_filesets sources_1]] "
