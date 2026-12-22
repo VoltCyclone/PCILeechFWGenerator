@@ -1295,3 +1295,98 @@ def test_provenance_records_an_applied_donor_template(tmp_path, monkeypatch):
     builder._save_device_info({"config_space_data": {"device_info": {"x": 1}}})
     capture = written["device_info.json"]["input_capture"]
     assert capture["mode"] == "local" and capture["donor_template_applied"] is True
+
+
+def test_saved_bridge_capture_is_not_blamed_on_the_datastore(tmp_path):
+    """Collecting the same bridge again cannot help; ask for another device."""
+    from pcileechfwgenerator.host_collect.offline import validate_offline_snapshot
+    from pcileechfwgenerator.host_collect.snapshot import SnapshotError, load_snapshot
+    from tests.snapshot_helpers import make_config, make_snapshot
+
+    context = make_snapshot(tmp_path, make_config(header_type=0x01))
+    snapshot = load_snapshot(context, tmp_path / "msix_data.json", "0000:03:00.0")
+    with pytest.raises(SnapshotError, match="PCI bridge") as caught:
+        validate_offline_snapshot(snapshot)
+    assert "endpoint" in str(caught.value)
+    assert "Collect the requested donor" not in str(caught.value)
+
+
+def test_donor_template_export_may_go_beside_the_default_output(tmp_path):
+    """<datastore>/output is allowed for artifacts, so allow the export there."""
+    from pcileechfwgenerator.exceptions import ConfigurationError
+    from pcileechfwgenerator.host_collect.offline import (
+        load_offline_capture,
+        validate_render_request,
+    )
+
+    source = tmp_path / "source"
+    offline_fixture(source)
+    snapshot = load_offline_capture(source)
+    output = source / "output"
+    validate_render_request(snapshot, source, output, output / "donor.json")
+    for unsafe in (source, source / "device_context.json", source / "new.json"):
+        with pytest.raises(ConfigurationError, match="input capture"):
+            validate_render_request(snapshot, source, output, unsafe)
+
+
+@pytest.mark.parametrize("failing_stage", ["template", "vivado"])
+def test_offline_build_failure_is_reported_at_its_own_stage(
+    tmp_path, monkeypatch, failing_stage
+):
+    """Failures used to be reported as "startup" whatever stage they hit."""
+    from pcileechfwgenerator import telemetry
+
+    monkeypatch.setitem(telemetry._context, "stage", "startup")
+    monkeypatch.setitem(telemetry._context, "mode", "unknown")
+    reported = []
+
+    def fail(_args):
+        raise RuntimeError("stage failed")
+
+    monkeypatch.setattr(
+        pcileech,
+        "run_local_templating",
+        fail if failing_stage == "template" else lambda _args: 0,
+    )
+    monkeypatch.setattr(pcileech, "run_host_vivado", fail)
+    monkeypatch.setattr(
+        pcileech,
+        "_report_error",
+        lambda _exc: reported.append(telemetry._context["stage"]),
+    )
+    source = tmp_path / "source"
+    offline_fixture(source)
+    args = pcileech.create_parser().parse_args(
+        [
+            "build",
+            "--from-capture",
+            str(source),
+            "--board",
+            "pcileech_100t484_x1",
+            "--output",
+            str(tmp_path / "output"),
+            "--accept-offline-risk",
+        ]
+    )
+    assert pcileech.handle_build(args) == 1
+    assert reported == [failing_stage]
+
+
+def test_relative_template_export_is_checked_where_it_is_written(tmp_path, monkeypatch):
+    """The export is written relative to the output, not the working directory."""
+    from pcileechfwgenerator.exceptions import ConfigurationError
+    from pcileechfwgenerator.host_collect.offline import (
+        load_offline_capture,
+        validate_render_request,
+    )
+
+    source = tmp_path / "source"
+    offline_fixture(source)
+    snapshot = load_offline_capture(source)
+    output = source / "output"
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ConfigurationError, match="input capture"):
+        validate_render_request(snapshot, source, output, "../device_context.json")
+    # Beside the artifacts, even when the command runs inside the capture.
+    monkeypatch.chdir(source)
+    validate_render_request(snapshot, source, output, "donor.json")

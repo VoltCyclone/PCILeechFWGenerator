@@ -1884,3 +1884,12 @@ def test_firmware_builder_run_vivado_import_error(mock_firmware_builder):
             VivadoIntegrationError, match="Vivado handling modules not available"
         ):
             builder.run_vivado()
+
+
+def test_donor_template_export_creates_its_directory(mock_firmware_builder, tmp_path):
+    """Container builds create it, so a local build must not fail at the end."""
+    builder, _ = mock_firmware_builder
+    builder.config.output_dir = tmp_path
+    builder.config.output_template = "exports/donor.json"
+    builder._generate_donor_template({"template_context": {"device_config": {}}})
+    assert (tmp_path / "exports" / "donor.json").is_file()

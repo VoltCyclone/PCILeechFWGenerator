@@ -116,3 +116,45 @@ def test_sysfs_collector_always_publishes_shared_learning(tmp_path, monkeypatch)
     assert snapshot.learning_status == "partial"
     assert str(calls[0].context.capture_id) == str(snapshot.identity.capture_id)
     assert any(g.reason == "backend_unavailable" for g in snapshot.learning.gaps)
+
+
+def test_collect_refuses_a_bridge_before_writing_a_capture(tmp_path, monkeypatch):
+    """No build can render a bridge, so do not report its capture as usable."""
+    import pcileechfwgenerator.host_collect.collector as module
+    from tests.snapshot_helpers import make_config
+
+    messages = []
+    monkeypatch.setattr(
+        module, "log_error_safe", lambda _logger, text, **_: messages.append(text)
+    )
+    monkeypatch.setattr(
+        module.HostCollector,
+        "_read_config_space",
+        lambda _: make_config(header_type=0x81, class_code=0x060400),
+    )
+    collector = module.HostCollector(
+        "0000:00:1c.0", tmp_path, complete_capture=True, enable_mmio_learning=False
+    )
+    assert collector.run() == 1
+    assert not list(tmp_path.iterdir())
+    assert "PCI bridge" in messages[-1]
+
+
+def test_collect_does_not_call_an_unresponsive_donor_a_bridge(tmp_path, monkeypatch):
+    """A hung card reads all ones, including the header type byte."""
+    import pcileechfwgenerator.host_collect.collector as module
+
+    messages = []
+    monkeypatch.setattr(
+        module, "log_error_safe", lambda _logger, text, **_: messages.append(text)
+    )
+    monkeypatch.setattr(
+        module.HostCollector, "_read_config_space", lambda _: b"\xff" * 4096
+    )
+    collector = module.HostCollector(
+        "0000:03:00.0", tmp_path, complete_capture=True, enable_mmio_learning=False
+    )
+    assert collector.run() == 1
+    assert not list(tmp_path.iterdir())
+    assert "not responding" in messages[-1]
+    assert "bridge" not in messages[-1]
