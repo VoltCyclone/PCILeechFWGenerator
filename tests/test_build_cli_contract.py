@@ -40,6 +40,8 @@ def test_container_command_is_accepted_by_actual_stage_two_parser(
         "--force-recapture",
         "--enable-error-injection",
         "--writable-bar-fallback",
+        "--register-bar",
+        "0",
         "--ft601-legacy-phy",
     )
     monkeypatch.setattr(pcileech, "_ensure_container_image", lambda *a, **kw: True)
@@ -58,6 +60,7 @@ def test_container_command_is_accepted_by_actual_stage_two_parser(
     assert stage_two.no_mmio_learning and stage_two.force_recapture
     assert stage_two.enable_error_injection
     assert stage_two.writable_bar_fallback
+    assert stage_two.register_bar == 0
     assert stage_two.ft601_legacy_phy
     assert f"{output}:/artifacts" in command
     assert f"{donor}:/donor/template.json:ro" in command
@@ -246,6 +249,44 @@ def test_container_forwards_writable_bar_fallback():
         "--writable-bar-fallback"
         in BuildConfig(**base, writable_bar_fallback=True).cmd_args()
     )
+
+
+@pytest.mark.parametrize("value", [None, 0, 3])
+def test_register_bar_reaches_every_build_path(value, tmp_path, monkeypatch):
+    """BAR0 is a real choice, so it must not be lost as a falsy value."""
+    from types import SimpleNamespace
+
+    from pcileechfwgenerator.cli.cli import get_parser
+    from pcileechfwgenerator.cli.container import BuildConfig
+
+    extra = () if value is None else ("--register-bar", str(value))
+    base = ("--bdf", "0000:03:00.0", "--board", "pcileech_100t484_x1")
+    stage_two = build.parse_args([*base, *extra])
+    assert (
+        build.ConfigurationManager().create_from_args(stage_two).register_bar == value
+    )
+    assert get_parser().parse_args(["build", *base, *extra]).register_bar == value
+    forwarded = BuildConfig(bdf=base[1], board=base[3], register_bar=value).cmd_args()
+    assert forwarded[len(forwarded) - len(extra) :] == list(extra)
+    assert ("--register-bar" in forwarded) is (value is not None)
+
+    args = parsed("--local", "--datastore", str(tmp_path), *extra)
+    monkeypatch.setattr(
+        build,
+        "make_vfio_decision",
+        lambda *a, **kw: SimpleNamespace(enabled=False),
+    )
+    builder = Mock()
+    builder.return_value.build.return_value = []
+    monkeypatch.setattr(build, "FirmwareBuilder", builder)
+    assert pcileech.run_local_templating(args) == 0
+    assert builder.call_args.args[0].register_bar == value
+
+
+@pytest.mark.parametrize("value", ["6", "-1", "x"])
+def test_register_bar_must_be_a_standard_bar(value):
+    with pytest.raises(SystemExit):
+        parsed("--register-bar", value)
 
 
 @pytest.mark.parametrize(

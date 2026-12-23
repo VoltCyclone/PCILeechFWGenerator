@@ -297,7 +297,9 @@ class BarConfiguration:
             issues.append(
                 safe_format("Invalid BAR size: {size} (must be > 0)", size=self.size)
             )
-        if self.size > MAX_32BIT_VALUE:
+        if self.is_memory and self.bar_type == BAR_TYPE_MEMORY_64BIT:
+            self.is_64bit = True
+        if self.size > MAX_32BIT_VALUE and not self.is_64bit:
             issues.append(
                 safe_format(
                     "Invalid BAR size: {size} (exceeds 32-bit limit {limit})",
@@ -316,9 +318,6 @@ class BarConfiguration:
                     issues=issues,
                 )
             )
-
-        if self.is_memory and self.bar_type == BAR_TYPE_MEMORY_64BIT:
-            self.is_64bit = True
 
     def get_size_encoding(self) -> int:
         """Get size encoding for this BAR."""
@@ -1967,7 +1966,45 @@ class PCILeechContextBuilder:
         memory_bars = [b for b in bar_configs if b.is_memory and b.size > 0]
         if not memory_bars:
             raise ContextError("No valid MMIO BARs found")
-        return max(memory_bars, key=lambda b: b.size)
+        requested = getattr(getattr(self, "config", None), "register_bar", None)
+        if requested is not None:
+            for bar in memory_bars:
+                if bar.index == requested:
+                    return bar
+            raise ContextError(
+                safe_format(
+                    "--register-bar {requested} is not a memory BAR of this "
+                    "donor. Its memory BARs are: {available}",
+                    requested=requested,
+                    available=self._describe_bars(memory_bars),
+                )
+            )
+        large = [b for b in memory_bars if b.size > MAX_32BIT_VALUE]
+        candidates = [b for b in memory_bars if b.size <= MAX_32BIT_VALUE]
+        if not large or not candidates:
+            return max(memory_bars, key=lambda b: b.size)
+        # A BAR of 4 GiB or more holds device memory (a GPU's VRAM), not the
+        # registers a driver probes. Such devices also have smaller memory
+        # windows and doorbells, which are prefetchable; registers have read
+        # side effects, so their BAR is not.
+        selected = max(candidates, key=lambda b: (not b.prefetchable, b.size))
+        log_warning_safe(
+            self.logger,
+            safe_format(
+                "Not serving {large}: too large to be a register BAR. "
+                "Serving BAR{index} instead; if the driver's registers are "
+                "elsewhere, pass --register-bar N. Memory BARs: {available}",
+                large=self._describe_bars(large),
+                index=selected.index,
+                available=self._describe_bars(memory_bars),
+            ),
+            prefix="BAR",
+        )
+        return selected
+
+    @staticmethod
+    def _describe_bars(bars) -> str:
+        return ", ".join(f"BAR{b.index} ({b.size:#x} bytes)" for b in bars)
 
     def _build_bar_config_dict(self, primary_bar, bar_configs):
         # Gap C — donor-BAR-index serving. The generated firmware serves the
@@ -1976,8 +2013,8 @@ class PCILeechContextBuilder:
         # enables CONFIG.Bar{N}_*, and the cfgspace shadow places the BAR at
         # slot N (see pcie_ip_donor_override.py and pcileech_cfgspace.coe.j2).
         #
-        # ``served`` is the primary BAR chosen by _select_primary_bar (largest
-        # MMIO). ``served_bar_index`` is its donor PCI index N (gating / IP /
+        # ``served`` is the primary BAR chosen by _select_primary_bar.
+        # ``served_bar_index`` is its donor PCI index N (gating / IP /
         # cfgspace / overlay key). ``primary_bar`` is its position within the
         # filtered ``bars`` list so ``bars[primary_bar]`` still resolves to it.
         served = primary_bar

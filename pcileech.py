@@ -906,6 +906,17 @@ Environment Variables:
         ),
     )
     build_parser.add_argument(
+        "--register-bar",
+        type=int,
+        choices=range(6),
+        metavar="N",
+        help=(
+            "Serve this donor memory BAR (0-5) as the register BAR. Default: the "
+            "largest; if that is 4 GiB or more, the largest non-prefetchable one "
+            "below 4 GiB"
+        ),
+    )
+    build_parser.add_argument(
         "--writable-bar-fallback",
         action="store_true",
         help=(
@@ -1932,6 +1943,8 @@ def _run_in_container(args, runtime: str, datastore: Path, output_dir: Path, log
         cmd.append("--enable-error-injection")
     if getattr(args, "writable_bar_fallback", False):
         cmd.append("--writable-bar-fallback")
+    if getattr(args, "register_bar", None) is not None:
+        cmd.extend(["--register-bar", str(args.register_bar)])
     if getattr(args, "strict_bar_fidelity", False):
         cmd.append("--strict-bar-fidelity")
     if getattr(args, "strict_cpl_timeout_fidelity", False):
@@ -2045,6 +2058,7 @@ def run_local_templating(args):
             vivado_timeout=getattr(args, "vivado_timeout", None),
             enable_error_injection=getattr(args, "enable_error_injection", False),
             writable_bar_fallback=getattr(args, "writable_bar_fallback", False),
+            register_bar=getattr(args, "register_bar", None),
             strict_bar_fidelity=getattr(args, "strict_bar_fidelity", False),
             ft601_legacy_phy=getattr(args, "ft601_legacy_phy", False),
             no_mmio_learning=getattr(args, "no_mmio_learning", False),

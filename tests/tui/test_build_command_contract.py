@@ -444,3 +444,14 @@ async def test_start_button_and_shortcut_share_configuration_validation() -> Non
     await coordinator.handle_build_start()
     app.build_orchestrator.start_build.assert_awaited_once()
     assert not start.disabled
+
+
+@pytest.mark.parametrize("value", [None, 0, 5])
+def test_register_bar_reaches_real_parser(value):
+    from pcileechfwgenerator.tui.core.build_contract import build_command
+
+    config = BuildConfiguration(board_type="pcileech_100t484_x1", register_bar=value)
+    parsed = pcileech.create_parser().parse_args(
+        build_command("0000:03:00.0", config)[3:]
+    )
+    assert parsed.register_bar == value

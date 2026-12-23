@@ -100,6 +100,8 @@ def build_command(bdf: str, config: BuildConfiguration) -> list[str]:
         command.append("--no-mmio-exercise")
     if getattr(config, "writable_bar_fallback", False):
         command.append("--writable-bar-fallback")
+    if getattr(config, "register_bar", None) is not None:
+        command.extend(["--register-bar", str(config.register_bar)])
     if getattr(config, "strict_bar_fidelity", False):
         command.append("--strict-bar-fidelity")
     if getattr(config, "strict_cpl_timeout_fidelity", False):

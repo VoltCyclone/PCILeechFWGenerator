@@ -192,6 +192,17 @@ def build_sub(parser: argparse._SubParsersAction):
         ),
     )
     p.add_argument(
+        "--register-bar",
+        type=int,
+        choices=range(6),
+        metavar="N",
+        help=(
+            "Serve this donor memory BAR (0-5) as the register BAR. Default: the "
+            "largest; if that is 4 GiB or more, the largest non-prefetchable one "
+            "below 4 GiB"
+        ),
+    )
+    p.add_argument(
         "--writable-bar-fallback",
         action="store_true",
         help=(
@@ -471,6 +482,7 @@ def main(argv: Optional[List[str]] = None):
             donor_template=getattr(args, "donor_template", None),
             enable_error_injection=getattr(args, "enable_error_injection", False),
             writable_bar_fallback=getattr(args, "writable_bar_fallback", False),
+            register_bar=getattr(args, "register_bar", None),
             strict_bar_fidelity=getattr(args, "strict_bar_fidelity", False),
             strict_cpl_timeout_fidelity=getattr(
                 args, "strict_cpl_timeout_fidelity", False

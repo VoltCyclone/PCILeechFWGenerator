@@ -148,6 +148,7 @@ The [Build Walkthrough](https://pcileechfwgenerator.voltcyclone.info/build-walkt
 | `--vivado-path PATH` | Use a specific Vivado install, for example `/tools/Xilinx/2025.2/Vivado` |
 | `--no-mmio-learning` | Skip driver tracing during collection |
 | `--writable-bar-fallback` | Serve writable RAM for a BAR with no learned register model. This is not donor behavior. The default is read-only. |
+| `--register-bar N` | Clone donor memory BAR `N` as the register BAR. The default is the largest one, but BARs of 4 GiB or more (GPU memory) are passed over when there is another. |
 | `--ft601-legacy-phy` | Use the older FT601 PHY (CaptainDMA 100T and 75T only) |
 
 Vivado runs without a time limit by default. Pass `--vivado-timeout SECONDS` or set `PCILEECH_VIVADO_TIMEOUT` to enforce one. Run `pcileech build --help` for the full list.

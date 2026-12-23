@@ -172,6 +172,7 @@ class MockBuilder:
         config.pcileech_buffer_size = buffer_size
         config.board = None
         config.fpga_part = None
+        config.register_bar = None
         config.device_config = Mock()
         config.device_config.capabilities = TestDataFactory.create_device_capabilities()
 

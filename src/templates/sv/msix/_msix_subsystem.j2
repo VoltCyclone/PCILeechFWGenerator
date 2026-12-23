@@ -44,7 +44,7 @@
     wire [31:0]                     msix_host_rd_data;
 
     pcileech_msix_bar_router #(
-        .BAR_SIZE           ( {{ _msix.bar_size }} ),
+        .BAR_SIZE           ( {{ _msix.bar_size | sv_bar_size }} ),
         .IRQ_INDEX_WIDTH    ( MSIX_IRQ_INDEX_WIDTH ),
         .TABLE_FIRST        ( 32'h{{ "%08X" % _msix.table_first }} ),
         .TABLE_LAST         ( 32'h{{ "%08X" % _msix.table_last }} ),
