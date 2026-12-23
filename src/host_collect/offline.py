@@ -175,6 +175,24 @@ def captured_bars(snapshot: DonorSnapshot) -> list[BarInfo]:
     return bars
 
 
+def require_endpoint_header(config: bytes) -> None:
+    """Refuse a bridge: only type-0 endpoint headers can be rendered."""
+    if config[:4] == b"\xff" * 4:
+        raise SnapshotError(
+            "the device is not responding (its config space reads all ones)",
+            hint="Power-cycle the machine or reseat the card, then collect it "
+            "into a new --datastore directory.",
+        )
+    header_type = config[0x0E] & 0x7F
+    if header_type:
+        raise SnapshotError(
+            f"this device is a PCI bridge (header type {header_type}), "
+            "which cannot be cloned",
+            hint="Choose an endpoint device as the donor, such as the card "
+            "behind the bridge, and collect it into a new --datastore directory.",
+        )
+
+
 def validate_offline_snapshot(snapshot: DonorSnapshot) -> DonorSnapshot:
     """Validate structural consistency before any output or hardware access."""
     from pcileechfwgenerator.device_clone.constants import is_placeholder_donor_id
@@ -182,10 +200,7 @@ def validate_offline_snapshot(snapshot: DonorSnapshot) -> DonorSnapshot:
     config = snapshot.config_space
     if len(config) not in (256, 4096):
         raise SnapshotError("offline config space must be exactly 256 or 4096 bytes")
-    if config[0x0E] & 0x7F:
-        raise SnapshotError(
-            "offline captures currently require a type-0 PCI endpoint header"
-        )
+    require_endpoint_header(config)
     identity = snapshot.identity
     if (
         identity.vendor_id in (0, 0xFFFF)
@@ -265,6 +280,26 @@ def import_capture(source: Path, destination: Path, expected_bdf: str) -> DonorS
     return snapshot
 
 
+def resolve_template_export(
+    source: Path, output: Path, template_output: str | Path
+) -> Path:
+    """Locate the donor template export, refusing to replace the capture.
+
+    A relative path belongs beside the artifacts in ``output``.
+    """
+    from pcileechfwgenerator.exceptions import ConfigurationError
+
+    source = Path(source).resolve()
+    target = (Path(output) / Path(template_output).expanduser()).resolve()
+    # As for output, a subdirectory cannot replace the capture files.
+    if source in (target, target.parent):
+        raise ConfigurationError(
+            "Template export must not modify the input capture; write it to "
+            "the output directory or outside the capture directory"
+        )
+    return target
+
+
 def validate_render_request(
     snapshot: DonorSnapshot,
     source: Path,
@@ -282,11 +317,7 @@ def validate_render_request(
             "Offline output must not be the capture directory or contain it"
         )
     if template_output:
-        target = Path(template_output).expanduser().resolve()
-        if target == source or source in target.parents:
-            raise ConfigurationError(
-                "Template export must not modify the input capture"
-            )
+        resolve_template_export(source, output, template_output)
     from pcileechfwgenerator.device_clone.constants import BAR_SIZE_CONSTANTS
 
     bars = captured_bars(snapshot)

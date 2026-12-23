@@ -283,6 +283,7 @@ class VivadoRunner:
                 diagnostics = VivadoDiagnostics(
                     exit_code=result.exit_code,
                     timed_out=result.timed_out,
+                    monitor_error=getattr(result, "monitor_error", None),
                     part=manifest.part,
                     jobs=self.vivado_jobs,
                 )

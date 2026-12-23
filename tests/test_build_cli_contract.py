@@ -298,3 +298,65 @@ def test_full_build_allows_qualified_board(board):
         ["build", "--bdf", "0000:03:00.0", "--board", board]
     )
     pcileech.validate_build_options(args)
+
+
+@pytest.mark.parametrize("bdf", ["03:00.0", "0000:03:00.0", "0A:00.0"])
+def test_stage_two_accepts_every_bdf_stage_one_accepts(bdf):
+    """A capture collected with --bdf 03:00.0 must also render with it."""
+    from pcileechfwgenerator.build import ConfigurationManager, parse_args
+    from pcileechfwgenerator.host_collect.snapshot import normalize_bdf
+
+    args = parse_args(["--bdf", bdf, "--board", "pcileech_100t484_x1"])
+    config = ConfigurationManager().create_from_args(args)
+    assert config.bdf == normalize_bdf(bdf)
+
+
+def test_stage_two_still_rejects_a_malformed_bdf():
+    from pcileechfwgenerator.build import ConfigurationManager, parse_args
+    from pcileechfwgenerator.exceptions import ConfigurationError
+
+    args = parse_args(["--bdf", "3:0.0", "--board", "pcileech_100t484_x1"])
+    with pytest.raises(ConfigurationError, match="Invalid BDF format"):
+        ConfigurationManager().create_from_args(args)
+
+
+def _container_run(tmp_path, monkeypatch, export):
+    capture, output = tmp_path / "capture", tmp_path / "capture" / "output"
+    output.mkdir(parents=True)
+    args = pcileech.create_parser().parse_args(
+        [
+            "build",
+            "--bdf",
+            "0000:03:00.0",
+            "--board",
+            "pcileech_100t484_x1",
+            "--container-mode",
+            "container",
+            "--datastore",
+            str(capture),
+            "--generate-donor-template",
+            export,
+        ]
+    )
+    monkeypatch.setattr(pcileech, "_ensure_container_image", lambda *a, **kw: True)
+    run = Mock(return_value=subprocess.CompletedProcess([], 0))
+    monkeypatch.setattr(pcileech.subprocess, "run", run)
+    pcileech._run_in_container(args, "podman", capture, output, logging.getLogger())
+    return output, run.call_args.args[0]
+
+
+def test_container_template_export_cannot_replace_the_capture(tmp_path, monkeypatch):
+    """Only the host knows the real path; the container sees /template-output."""
+    from pcileechfwgenerator.exceptions import ConfigurationError
+
+    with pytest.raises(ConfigurationError, match="input capture"):
+        _container_run(tmp_path, monkeypatch, "../device_context.json")
+    pcileech.subprocess.run.assert_not_called()
+
+
+def test_container_writes_a_relative_template_beside_the_artifacts(
+    tmp_path, monkeypatch
+):
+    """Match local mode, which resolves it against the output directory."""
+    output, command = _container_run(tmp_path, monkeypatch, "exports/donor.json")
+    assert f"{output / 'exports'}:/template-output" in command

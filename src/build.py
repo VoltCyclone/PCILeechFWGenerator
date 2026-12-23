@@ -30,6 +30,7 @@ from pcileechfwgenerator.host_collect.snapshot import (
     SnapshotError,
     load_configured_snapshot,
     load_snapshot,
+    normalize_bdf,
     verify_current_device,
 )
 from pcileechfwgenerator.string_utils import (
@@ -1108,11 +1109,15 @@ class ConfigurationManager:
 
     def _validate_args(self, args: argparse.Namespace) -> None:
         """Validate command line arguments."""
-        if not getattr(args, "from_capture", None) and not self._is_valid_bdf(args.bdf):
-            raise ConfigurationError(
-                f"Invalid BDF format: {args.bdf}. "
-                "Expected format: XXXX:XX:XX.X (e.g., 0000:03:00.0)"
-            )
+        if not getattr(args, "from_capture", None):
+            # Accept exactly what Stage 1 accepts, including an omitted domain.
+            try:
+                args.bdf = normalize_bdf(args.bdf)
+            except SnapshotError:
+                raise ConfigurationError(
+                    f"Invalid BDF format: {args.bdf}. "
+                    "Expected format: XXXX:XX:XX.X (e.g., 0000:03:00.0)"
+                ) from None
 
         if not math.isfinite(args.profile) or args.profile < 0:
             raise ConfigurationError(
@@ -1121,11 +1126,6 @@ class ConfigurationManager:
                     profile=args.profile,
                 )
             )
-
-    def _is_valid_bdf(self, bdf: str) -> bool:
-        """Check if BDF string matches XXXX:XX:XX.X format."""
-        pattern = r"^[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F]$"
-        return isinstance(bdf, str) and bool(re.match(pattern, bdf))
 
 
 class FirmwareBuilder:
@@ -2699,9 +2699,12 @@ class FirmwareBuilder:
         template["metadata"]["device_bdf"] = self.config.bdf
 
         if self.config.output_template:
-            output_path = Path(self.config.output_template)
-            if not output_path.is_absolute():
-                output_path = self.config.output_dir / output_path
+            # Relative paths land beside the artifacts, as preflight checked.
+            output_path = (
+                Path(self.config.output_dir)
+                / Path(self.config.output_template).expanduser()
+            )
+            output_path.parent.mkdir(parents=True, exist_ok=True)
 
             generator.save_template_dict(template, output_path, pretty=True)
             log_info_safe(

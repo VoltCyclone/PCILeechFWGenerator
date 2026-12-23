@@ -2,6 +2,7 @@
 
 import math
 import re
+import signal
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -50,6 +51,7 @@ class VivadoDiagnostics:
 
     exit_code: int | None = None
     timed_out: bool = False
+    monitor_error: str | None = None
     last_step: str = "unknown"
     gate: str | None = None
     gate_message: str | None = None
@@ -69,7 +71,12 @@ class VivadoDiagnostics:
     def failure_message(self) -> str:
         """Summarize the gate or first tool error in plain text."""
         outcome = "timed out" if self.timed_out else "failed"
-        message = f"Vivado build {outcome} (rc={self.exit_code})"
+        status = f"rc={self.exit_code}"
+        if self.monitor_error:
+            status += f", stopped after its output monitor failed: {self.monitor_error}"
+        elif self.exit_code is not None and not self.timed_out:
+            status += _signal_note(self.exit_code)
+        message = f"Vivado build {outcome} ({status})"
         if self.gate:
             detail = (
                 f"{message}: {self.gate} gate: {scrub_message(self.gate_message or '')}"
@@ -86,6 +93,19 @@ class VivadoDiagnostics:
                 )
                 detail += f"; first: {code}{scrub_message(first.message)}"
         return detail[:300]
+
+
+def _signal_note(exit_code: int) -> str:
+    """Name the signal that ended Vivado, or its bin/vivado wrapper.
+
+    Popen reports -N for its own child. The wrapper is a shell script, which
+    returns 128+N when the real tool under it is killed.
+    """
+    number = -exit_code if exit_code < 0 else exit_code - 128
+    try:
+        return f", killed by {signal.Signals(number).name}"
+    except ValueError:
+        return ""
 
 
 def _read_report(path: Path, started_at_ns: int | None) -> str:
@@ -377,6 +397,7 @@ def build_vivado_diagnostics(
     return VivadoDiagnostics(
         exit_code=result.exit_code,
         timed_out=result.timed_out,
+        monitor_error=result.monitor_error,
         last_step=last_step,
         gate=gate,
         gate_message=gate_message,
