@@ -380,6 +380,7 @@ class Jinja2TemplateValidator(TemplateValidator):
         self.env.filters["bitxor"] = bitxor
         self.env.filters["bitand"] = bitand
         self.env.filters["bitnot"] = bitnot
+        self.env.filters["sv_bar_size"] = str  # syntax check only
 
     def validate_template(self, template_path: Path) -> ValidationResult:
         """Validate a template using standard Jinja2."""
