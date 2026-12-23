@@ -184,6 +184,12 @@ class BuildConfiguration(BaseModel):
             "model instead of read-only zeros (not donor behavior)"
         ),
     )
+    register_bar: Optional[int] = Field(
+        default=None,
+        ge=0,
+        le=5,
+        description="Donor memory BAR to serve as the register BAR (default: auto)",
+    )
     strict_bar_fidelity: bool = Field(
         default=False,
         description="Reject served memory BARs smaller than 4 KiB",

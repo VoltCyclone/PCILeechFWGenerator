@@ -23,12 +23,15 @@ logger = logging.getLogger(__name__)
 
 
 def extract_bar_size(bar: dict) -> int:
-    """Extract BAR size and raise ContextError for invalid sizes (0 or >= 4GB)."""
+    """Extract BAR size and raise ContextError when it is zero.
+
+    BarConfiguration checks the size against the BAR's address width.
+    """
     size = bar.get("size", 0)
-    if size == 0 or size >= 4294967296:
+    if size == 0:
         raise ContextError(
             safe_format(
-                "Invalid BAR size: size={size} (BAR size cannot be zero or >= 4GB)",
+                "Invalid BAR size: size={size} (BAR size cannot be zero)",
                 size=size,
             )
         )
@@ -109,6 +112,11 @@ class BarSizeConverter:
             pass
 
         return mask
+
+    @staticmethod
+    def upper_dword_mask(size: int) -> int:
+        """Return the upper-half mask of a 64-bit BAR; all ones up to 4 GiB."""
+        return (~(size - 1) >> 32) & 0xFFFFFFFF
 
     @classmethod
     def encode_bar_with_size(cls, size: int, bar_type: str = "memory",
@@ -281,7 +289,7 @@ class BarSizeConverter:
                 result[offset] = encoded & 0xFFFFFFFF
                 # Upper 32 bits (if within BAR range)
                 if i < 5:  # BAR5 is the last one
-                    result[offset + 4] = 0xFFFFFFFF  # Upper bits modifiable
+                    result[offset + 4] = cls.upper_dword_mask(size)
             else:
                 # 32-bit BAR
                 encoded = cls.encode_bar_with_size(
@@ -420,7 +428,7 @@ def create_bar_size_mask(bar_info: Dict[str, Any], bar_index: int = 0) -> Tuple[
 
     if is_64bit and bar_type == "memory":
         # 64-bit BAR uses two consecutive slots
-        return (encoded & 0xFFFFFFFF, 0xFFFFFFFF)
+        return (encoded & 0xFFFFFFFF, converter.upper_dword_mask(size))
     else:
         # 32-bit BAR
         return (encoded, 0)

@@ -208,7 +208,7 @@ module pcileech_tlps128_bar_controller(
 {% set _rd_valid = rd_valid or ('rd_req_valid && rd_req_bar[' ~ k ~ ']') %}
 {% set _rsp = rsp or ['bar_rsp_ctx[' ~ k ~ ']', 'bar_rsp_data[' ~ k ~ ']', 'bar_rsp_valid[' ~ k ~ ']'] %}
 {% if param_size is not none %}    {{ module }} #(
-        .BAR_SIZE       ( {{ param_size }} )
+        .BAR_SIZE       ( {{ param_size | sv_bar_size }} )
     ) {{ inst }}(
 {% else %}    {{ module }} {{ inst }}(
 {% endif %}        .rst            ( rst                           ),

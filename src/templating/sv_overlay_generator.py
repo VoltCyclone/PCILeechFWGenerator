@@ -564,7 +564,8 @@ class SVOverlayGenerator:
                 # in the template.
                 if any(o + r.width > limit for o, r in model.registers.items()):
                     raise PCILeechGenerationError(
-                        "Learned BAR registers lie above the 4 GiB decode limit"
+                        "Learned BAR registers lie above the 4 GiB decode limit; "
+                        "serve another BAR with --register-bar N"
                     )
                 # Offsets above 4 GiB are not visible to the controller and
                 # alias every 4 GiB; that is a controller limit, said once.

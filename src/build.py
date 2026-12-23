@@ -414,6 +414,8 @@ class BuildConfiguration:
     enable_error_injection: bool = False
     # Opt-out: serve generic writable RAM when the served BAR has no model.
     writable_bar_fallback: bool = False
+    # Donor memory BAR to serve as the register BAR; None picks one.
+    register_bar: Optional[int] = None
     strict_bar_fidelity: bool = False
     # Opt-in: restore the hard abort when a donor completion-timeout capability
     # (DevCap2 ranges / Disable Supported) cannot be represented on this board's
@@ -985,6 +987,7 @@ class ConfigurationManager:
             vivado_timeout=getattr(args, "vivado_timeout", None),
             enable_error_injection=getattr(args, "enable_error_injection", False),
             writable_bar_fallback=getattr(args, "writable_bar_fallback", False),
+            register_bar=getattr(args, "register_bar", None),
             strict_bar_fidelity=getattr(args, "strict_bar_fidelity", False),
             strict_cpl_timeout_fidelity=getattr(
                 args, "strict_cpl_timeout_fidelity", False
@@ -1719,6 +1722,7 @@ class FirmwareBuilder:
                 self.config, "enable_error_injection", False
             ),
             writable_bar_fallback=getattr(self.config, "writable_bar_fallback", False),
+            register_bar=getattr(self.config, "register_bar", None),
             strict_bar_fidelity=getattr(self.config, "strict_bar_fidelity", False),
             ft601_legacy_phy=getattr(self.config, "ft601_legacy_phy", False),
             preloaded_config_space=preloaded_config_space,
@@ -1800,6 +1804,18 @@ class FirmwareBuilder:
         # generator; plain identity captures must be rendered.
         template_context = snapshot.context.get("template_context")
         if isinstance(template_context, dict) and template_context:
+            requested = getattr(self.config, "register_bar", None)
+            if requested is not None:
+                stored_bars = template_context.get("bar_config") or {}
+                serves = "an unnamed BAR"
+                if {"served_bars", "served_bar_index", "bar_index"} & set(stored_bars):
+                    serves = f"BAR{_stored_served_bar_indexes(stored_bars)[1]}"
+                if serves != f"BAR{requested}":
+                    raise ConfigurationError(
+                        f"--register-bar {requested} conflicts with this capture's "
+                        f"stored context, which serves {serves}. Collect the "
+                        "donor into a new --datastore directory to change it."
+                    )
             return _rederive_bar_models(
                 template_context,
                 snapshot,
@@ -2843,6 +2859,17 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         help="Reject served memory BARs smaller than 4 KiB instead of rounding up",
     )
     parser.add_argument(
+        "--register-bar",
+        type=int,
+        choices=range(6),
+        metavar="N",
+        help=(
+            "Serve this donor memory BAR (0-5) as the register BAR. Default: the "
+            "largest; if that is 4 GiB or more, the largest non-prefetchable one "
+            "below 4 GiB"
+        ),
+    )
+    parser.add_argument(
         "--writable-bar-fallback",
         action="store_true",
         help=(
@@ -3190,6 +3217,8 @@ def _build_reproduction_command(args: argparse.Namespace) -> str:
         parts.append("--enable-error-injection")
     if getattr(args, "writable_bar_fallback", False):
         parts.append("--writable-bar-fallback")
+    if getattr(args, "register_bar", None) is not None:
+        _add("--register-bar", getattr(args, "register_bar"))
     if getattr(args, "strict_bar_fidelity", False):
         parts.append("--strict-bar-fidelity")
     if getattr(args, "ft601_legacy_phy", False):

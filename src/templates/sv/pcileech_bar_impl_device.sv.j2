@@ -51,7 +51,7 @@
 `timescale 1ns / 1ps
 
 module {{ device_bar_impl_module | default('pcileech_bar_impl_device') }} #(
-    parameter BAR_SIZE = {{ bar_model.size }}
+    parameter BAR_SIZE = {{ bar_model.size | sv_bar_size }}
 )(
     input               rst,
     input               clk,

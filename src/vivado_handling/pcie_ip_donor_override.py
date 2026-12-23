@@ -714,6 +714,7 @@ proc _pcileech_value_matches {kind expected actual} {
 
 
 _XILINX_BAR_SCALES = (
+    ("Terabytes", 1024 * 1024 * 1024 * 1024),
     ("Gigabytes", 1024 * 1024 * 1024),
     ("Megabytes", 1024 * 1024),
     ("Kilobytes", 1024),

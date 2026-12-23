@@ -116,6 +116,7 @@ class BuildConfig:
     # experimental/testing features
     enable_error_injection: bool = False
     writable_bar_fallback: bool = False
+    register_bar: Optional[int] = None
     strict_bar_fidelity: bool = False
     strict_cpl_timeout_fidelity: bool = False
     ft601_legacy_phy: bool = False
@@ -193,6 +194,8 @@ class BuildConfig:
             args.append("--enable-error-injection")
         if self.writable_bar_fallback:
             args.append("--writable-bar-fallback")
+        if self.register_bar is not None:
+            args.extend(["--register-bar", str(self.register_bar)])
         if self.strict_bar_fidelity:
             args.append("--strict-bar-fidelity")
         if self.strict_cpl_timeout_fidelity:

@@ -322,6 +322,16 @@ class TemplateRenderer:
             else:
                 return f"// {text}"
 
+        def sv_bar_size(value) -> str:
+            """Format a BAR_SIZE parameter value.
+
+            Vivado reads a bare decimal as a 32-bit signed integer and refuses
+            larger ones (Synth 8-10631), so those need a sized literal. The BAR
+            controller decodes 32-bit offsets, so sizes stop at 4 GiB.
+            """
+            size = min(int(value), 1 << 32)
+            return str(size) if size < 1 << 31 else sv_hex(size, 33)
+
         def sv_bool(value) -> str:
             """Convert Python boolean to SystemVerilog boolean."""
             if isinstance(value, bool):
@@ -390,6 +400,7 @@ class TemplateRenderer:
         self.env.filters["sv_signal"] = sv_signal
         self.env.filters["sv_identifier"] = sv_identifier
         self.env.filters["sv_comment"] = sv_comment
+        self.env.filters["sv_bar_size"] = sv_bar_size
         self.env.filters["sv_bool"] = sv_bool
 
         def safe_int_filter(value, default=0):

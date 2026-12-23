@@ -55,6 +55,12 @@ True
 {% endif %}
 {% endmacro %}
 
+{# Upper half of a 64-bit BAR's size mask: all ones up to 4 GiB, then the size
+   bits above bit 31 (8 GiB is FFFFFFFE). #}
+{% macro upper_dword(bar) -%}
+{{ '%08X' % (((0xFFFFFFFFFFFFFFFF - ((bar.size | default(1) | safe_int(1)) - 1)) // 0x100000000) | bitand(0xFFFFFFFF)) }}
+{%- endmacro %}
+
 {# ========== Comprehensive Validation (permissive) ========== #}
 {# Provide safe local defaults so templates can render during migration. Runtime should validate strictly. #}
 {% set config_space = config_space or {} %}
@@ -127,7 +133,7 @@ memory_initialization_vector=
 ; Base Address Registers (0x10-0x27)
 {# Gap C — render the single served register BAR at its real donor PCI index.
    The IP enables only that BAR (pcie_ip_donor_override disables the rest), so
-   every other slot is zeroed here too. A 64-bit served BAR places its all-ones
+   every other slot is zeroed here too. A 64-bit served BAR places its
    upper dword at slot N+1. Replaces the old positional rendering (which also
    wrongly hardcoded slot 2 as IO). #}
 {% set bars = (bar_config.bars if (bar_config is defined and bar_config.bars is defined) else []) %}
@@ -151,7 +157,7 @@ memory_initialization_vector=
 {{ '%08X' % (mask | bitor(flags)) }},
 {% elif slot in _upper_map %}
 ; BAR{{ slot }}: Upper 32 bits of 64-bit BAR{{ _upper_map[slot] }}
-FFFFFFFF,
+{{ upper_dword(_served_map[_upper_map[slot]]) }},
 {% else %}
 ; BAR{{ slot }}: Disabled
 00000000,
@@ -163,7 +169,7 @@ FFFFFFFF,
 {{ render_bar(slot, _served_bar) }}
 {% elif _served_bar is not none and _served_64 and slot == (_served_idx + 1) %}
 ; BAR{{ slot }} (0x{{ '%02X' % (0x10 + slot * 4) }}): Upper 32 bits of 64-bit BAR{{ _served_idx }}
-FFFFFFFF,
+{{ upper_dword(_served_bar) }},
 {% else %}
 ; BAR{{ slot }} (0x{{ '%02X' % (0x10 + slot * 4) }}): Disabled
 00000000,
