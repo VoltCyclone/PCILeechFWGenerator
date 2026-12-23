@@ -7,6 +7,17 @@ from conventional-commit messages by git-cliff.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.24.13] - 2026-12-23
+
+### Bug Fixes
+
+- Build donors with a 64-bit BAR of 4 GiB or more ([#762](https://github.com/voltcyclone/PCILeechFWGenerator/pull/762)) (704a5fc)
+- Catch donor and path mistakes early; name what stopped Vivado ([#761](https://github.com/voltcyclone/PCILeechFWGenerator/pull/761)) (6bf2e91)
+
+### CI/CD
+
+- Run the security audit on Python 3.13 ([#763](https://github.com/voltcyclone/PCILeechFWGenerator/pull/763)) (5767114)
+
 ## [0.24.12] - 2026-12-17
 
 ### Bug Fixes
@@ -15,6 +26,10 @@ and the project follows [Semantic Versioning](https://semver.org/).
 - Stop early with one clear message on Windows, macOS and WSL ([#752](https://github.com/voltcyclone/PCILeechFWGenerator/pull/752)) (820b517)
 - Say why a Vivado run left no usable bitstream ([#753](https://github.com/voltcyclone/PCILeechFWGenerator/pull/753)) (d3e6d21)
 - Explain a non-writable build output directory instead of a raw PermissionError ([#751](https://github.com/voltcyclone/PCILeechFWGenerator/pull/751)) (6be2565)
+
+### Documentation
+
+- Release v0.24.12 *(changelog)* (ab0c98b)
 
 ### Tests
 
