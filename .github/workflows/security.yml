@@ -48,10 +48,13 @@ jobs:
       with:
         submodules: recursive
 
+    # 3.13, not the 3.11 the other jobs use: the Sphinx releases that allow a
+    # patched docutils (>= 0.23.1) need it. The runtime requirements resolved to
+    # the same versions on both when this was changed.
     - name: Set up Python
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
-        python-version: '3.11'
+        python-version: '3.13'
         cache: 'pip'
 
     - name: Install security tools
