@@ -179,6 +179,8 @@ class VivadoRunResult:
     timed_out: bool = False
     started_at_ns: int | None = None
     monitor_failed: bool = False
+    # What stopped the monitor (error type and OS reason, no path or content).
+    monitor_error: str | None = None
     # Why the Vivado process could not be started (OSError text, no path).
     launch_error: str | None = None
     # This process printed BITSTREAM_COPIED_MARKER on its own stdout.
@@ -618,6 +620,7 @@ class VivadoErrorReporter:
         self.logger = logger
         self.bitstream_copied = False
         self.last_command: str | None = None
+        self.monitor_error: str | None = None
 
     def monitor_vivado_process(
         self,
@@ -671,6 +674,8 @@ class VivadoErrorReporter:
             return return_code, errors, warnings
 
         except Exception as e:
+            reason = e.strerror if isinstance(e, OSError) else None
+            self.monitor_error = type(e).__name__ + (f": {reason}" if reason else "")
             log_error_safe(
                 self.logger,
                 safe_format("Error monitoring Vivado process: {err}", err=str(e)),
@@ -1132,7 +1137,8 @@ def run_vivado_with_error_reporting(
             monitor_code, errors, warnings = reporter.monitor_vivado_process(
                 process, poll=poll
             )
-            monitor_failed = monitor_code == -1
+            # Popen also reports -1 for a Vivado killed by SIGHUP.
+            monitor_failed = monitor_code == -1 and poll() != -1
             if monitor_failed:
                 # No reader remains to drain stdout, so reap after terminating.
                 kill_process_group()
@@ -1181,6 +1187,7 @@ def run_vivado_with_error_reporting(
         timed_out,
         started_at_ns,
         monitor_failed,
+        monitor_error=reporter.monitor_error if monitor_failed else None,
         reported_bitstream_copy=reporter.bitstream_copied,
         stdout_errors=stdout_errors,
         stdout_warnings=stdout_warnings,

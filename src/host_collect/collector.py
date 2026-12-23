@@ -77,9 +77,10 @@ class HostCollector:
 
             context: dict[str, Any] | None = None
             if self.complete_capture:
-                from .offline import capture_bar_sizes
+                from .offline import capture_bar_sizes, require_endpoint_header
                 from .snapshot import SnapshotError
 
+                require_endpoint_header(cfg)
                 resource = Path("/sys/bus/pci/devices") / self.bdf / "resource"
                 try:
                     context = {

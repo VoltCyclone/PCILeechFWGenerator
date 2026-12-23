@@ -1,5 +1,7 @@
 """Vivado batch diagnostics and report extraction."""
 
+import contextlib
+import io
 import sys
 
 from pcileechfwgenerator.telemetry import scrub_message
@@ -407,3 +409,57 @@ def test_timing_report_reads_wns_next_to_the_longest_clock_name(tmp_path):
         "whs_ns": 0.017,
         "wpws_ns": 0.547,
     }
+
+
+def _run_script(tmp_path, body, stdout=None):
+    """Run a stand-in Vivado and summarize it the way the build does."""
+    vivado = tmp_path / "vivado"
+    vivado.write_text(f"#!/bin/sh\n{body}\n")
+    vivado.chmod(0o755)
+    with contextlib.redirect_stdout(stdout or io.StringIO()):
+        result = run_vivado_with_error_reporting(
+            tmp_path / "build_all.tcl", tmp_path, str(vivado)
+        )
+    diagnostics = build_vivado_diagnostics(
+        result, tmp_path, build_dir=tmp_path, board=BOARD, part=PART, jobs=4
+    )
+    return result, diagnostics.failure_message()
+
+
+@pytest.mark.parametrize("name", ["HUP", "KILL"])
+def test_killed_vivado_names_the_signal(tmp_path, name):
+    """SIGHUP's -1 must not be mistaken for a monitor failure."""
+    result, message = _run_script(tmp_path, f"echo hi; kill -{name} $$")
+    assert not result.monitor_failed
+    assert f"killed by SIG{name}" in message
+
+
+def test_monitor_failure_names_its_cause(tmp_path):
+    """Say why the run was stopped, without the text that was being echoed."""
+
+    class ClosedStdout(io.StringIO):
+        def write(self, text):
+            raise BrokenPipeError(32, "Broken pipe", "/home/user/private")
+
+    result, message = _run_script(tmp_path, "echo hi; sleep 5", ClosedStdout())
+    assert result.monitor_failed
+    assert "BrokenPipeError: Broken pipe" in message
+    assert "private" not in message
+
+
+def test_ordinary_failure_message_is_unchanged(tmp_path):
+    _, message = _run_script(tmp_path, "exit 1")
+    assert message == "Vivado build failed (rc=1) at unknown: 0 errors"
+
+
+@pytest.mark.parametrize("name", ["HUP", "KILL", "SEGV"])
+def test_vivado_killed_under_its_wrapper_names_the_signal(tmp_path, name):
+    """bin/vivado is a shell script that returns 128+N when its child is killed."""
+    result, message = _run_script(tmp_path, f"sh -c 'kill -{name} $$'\nexit $?")
+    assert result.exit_code > 128
+    assert f"killed by SIG{name}" in message
+
+
+def test_exit_code_that_maps_to_no_signal_is_not_explained(tmp_path):
+    _, message = _run_script(tmp_path, "exit 255")
+    assert message == "Vivado build failed (rc=255) at unknown: 0 errors"

@@ -1393,16 +1393,12 @@ def run_offline_build(args: argparse.Namespace) -> int:
     args.datastore = str(source)
     args.from_capture = str(source)
     use_container = args.container_mode == "container" and not args.local
+    _set_stage("template", "container" if use_container else "local")
     rc = run_container_templating(args) if use_container else run_local_templating(args)
-    if rc:
+    if rc or args.templates_only:
         return rc
-    if args.templates_only:
-        _set_stage("template", "container" if use_container else "local")
-        return 0
-    rc = run_host_vivado(args)
-    if rc == 0:
-        _set_stage("vivado", "host")
-    return rc
+    _set_stage("vivado", "host")
+    return run_host_vivado(args)
 
 
 def handle_build(args):
@@ -1846,6 +1842,14 @@ def _choose_container_mode(runtime: str, logger) -> bool:
 def _run_in_container(args, runtime: str, datastore: Path, output_dir: Path, logger):
     """Execute templating in container."""
     validate_build_options(args)
+    template_output = None
+    if getattr(args, "generate_donor_template", None):
+        from pcileechfwgenerator.host_collect.offline import resolve_template_export
+
+        # The container only sees its mounts, so check the real path here.
+        template_output = resolve_template_export(
+            datastore, output_dir, args.generate_donor_template
+        )
     if not _ensure_container_image(runtime, logger, tag="pcileech-fwgen"):
         return 1
 
@@ -1958,8 +1962,7 @@ def _run_in_container(args, runtime: str, datastore: Path, output_dir: Path, log
         image_index = cmd.index("pcileech-fwgen")
         cmd[image_index:image_index] = ["-v", f"{template}:/donor/template.json:ro"]
         cmd.extend(["--donor-template", "/donor/template.json"])
-    if getattr(args, "generate_donor_template", None):
-        template_output = Path(args.generate_donor_template).expanduser().resolve()
+    if template_output:
         template_output.parent.mkdir(parents=True, exist_ok=True)
         image_index = cmd.index("pcileech-fwgen")
         cmd[image_index:image_index] = [
